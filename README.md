@@ -55,12 +55,14 @@ and needs a firm press.
 
    ```
    sudo cp /boot/firmware/config.txt /boot/firmware/config.txt.bak-touch
-   echo 'dtoverlay=ads7846,cs=1,penirq=25,penirq_pull=2,speed=50000,keep_vref_on=0,swapxy=0,pmax=4095,xohms=150,xmin=200,xmax=3900,ymin=200,ymax=3900' | sudo tee -a /boot/firmware/config.txt
+   echo 'dtoverlay=ads7846,cs=1,penirq=25,penirq_pull=2,speed=50000,keep_vref_on=0,swapxy=1,pmax=4095,xohms=150,xmin=200,xmax=3900,ymin=200,ymax=3900' | sudo tee -a /boot/firmware/config.txt
    sudo reboot
    ```
 
-   This line is from OSOYOO's `hdmi480320` script, with `pmax` raised from
-   255 so lighter presses count. Don't run that script
+   This line is from OSOYOO's `hdmi480320` script, with two changes:
+   `swapxy=1` (as in OSOYOO's newer guide; without it left/right on the
+   screen is read as up/down) and `pmax` raised from 255 so lighter presses
+   count. Don't run that script
    itself: it rewrites `config.txt`, turns off KMS and undoes the 720×480
    setting. Skip OSOYOO's X11 / `xinput_calibrator` steps too: the booth
    doesn't run a desktop.
