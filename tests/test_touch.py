@@ -5,11 +5,12 @@ import pytest
 from touch import (
     NEXT,
     PREVIOUS,
-    STROKE_GAP_SECONDS,
-    SwipeTracker,
+    button_boxes,
+    button_image,
     frame_sort_key,
     lcd_to_portrait,
     step_frame,
+    tap_direction,
 )
 
 UI_W, UI_H = 480, 720
@@ -47,114 +48,74 @@ def test_unsupported_rotation_is_refused():
         lcd_to_portrait(0.5, 0.5, 45, UI_W, UI_H)
 
 
-# SwipeTracker works in portrait pixels and seconds. A resistive screen
-# breaks one drag into many short presses, so presses less than
-# STROKE_GAP_SECONDS apart are one stroke, judged once the finger has been
-# off for that long.
+# Frame buttons: the strip fills the middle of the portrait UI and the
+# ‹ › buttons sit in the black columns either side. Tapping anywhere in a
+# column counts, not only on the drawn button.
 
-GAP = STROKE_GAP_SECONDS
-# Poll a little after the gap so float rounding can't land just short of it.
-AFTER_GAP = GAP + 0.01
+STRIP_W = 240  # a 1:3 strip fitted to 480x720
 
 
-def tracker():
-    return SwipeTracker(UI_W, UI_H)
+def test_tap_in_left_column_is_previous():
+    assert tap_direction(60, UI_W, STRIP_W) == PREVIOUS
 
 
-def swipe(t, start, end, at=0.0):
-    t.down(*start, at)
-    t.up(*end, at + 0.1)
-    return t.poll(at + 0.1 + AFTER_GAP)
+def test_tap_in_right_column_is_next():
+    assert tap_direction(420, UI_W, STRIP_W) == NEXT
 
 
-def test_swipe_left_is_next():
-    assert swipe(tracker(), (400, 360), (100, 360)) == NEXT
+def test_tap_on_the_strip_does_nothing():
+    assert tap_direction(240, UI_W, STRIP_W) is None
 
 
-def test_swipe_right_is_previous():
-    assert swipe(tracker(), (100, 360), (400, 360)) == PREVIOUS
+def test_left_column_ends_where_the_strip_starts():
+    assert tap_direction(119, UI_W, STRIP_W) == PREVIOUS
+    assert tap_direction(120, UI_W, STRIP_W) is None
 
 
-def test_tap_is_ignored():
-    assert swipe(tracker(), (240, 360), (245, 362)) is None
+def test_right_column_starts_where_the_strip_ends():
+    assert tap_direction(359, UI_W, STRIP_W) is None
+    assert tap_direction(360, UI_W, STRIP_W) == NEXT
 
 
-def test_short_drag_under_threshold_is_ignored():
-    # 15% of 480 px is 72 px.
-    assert swipe(tracker(), (240, 360), (240 - 70, 360)) is None
+def test_buttons_sit_inside_their_columns():
+    boxes = button_boxes(UI_W, UI_H, STRIP_W)
+    px, py, pw, ph = boxes[PREVIOUS]
+    nx, ny, nw, nh = boxes[NEXT]
+    assert px >= 0 and px + pw <= 120
+    assert nx >= 360 and nx + nw <= UI_W
+    assert 0 <= py and py + ph <= UI_H
 
 
-def test_drag_just_over_threshold_counts():
-    assert swipe(tracker(), (240, 360), (240 - 75, 360)) == NEXT
+def test_buttons_are_mirror_images():
+    boxes = button_boxes(UI_W, UI_H, STRIP_W)
+    px, py, pw, ph = boxes[PREVIOUS]
+    nx, ny, nw, nh = boxes[NEXT]
+    assert (pw, ph, py) == (nw, nh, ny)
+    assert px == UI_W - (nx + nw)
 
 
-def test_mostly_vertical_drag_is_ignored():
-    assert swipe(tracker(), (240, 100), (140, 600)) is None
+def test_button_image_has_the_box_size():
+    w, h = button_boxes(UI_W, UI_H, STRIP_W)[NEXT][2:]
+    img = button_image(NEXT, w, h)
+    assert img.size == (w, h)
+    assert img.mode == "RGBA"
 
 
-def test_nothing_until_the_finger_has_been_off_for_the_gap():
-    t = tracker()
-    t.down(400, 360, 0.0)
-    t.up(100, 360, 0.1)
-    assert t.poll(0.1 + GAP / 2) is None
-    assert t.poll(0.1 + AFTER_GAP) == NEXT
+def test_button_arrows_point_their_way():
+    # A > has its tip (middle row) to the right of its arms (upper row);
+    # a < the other way round.
+    w, h = 90, 144
 
+    def white_x(img, y):
+        xs = [x for x in range(w) if img.getpixel((x, y))[:3] == (255, 255, 255)]
+        return sum(xs) / len(xs)
 
-def test_nothing_while_the_finger_is_still_down():
-    t = tracker()
-    t.down(400, 360, 0.0)
-    t.move(100, 360, 0.1)
-    assert t.poll(5.0) is None
+    def tip_minus_arm(direction):
+        img = button_image(direction, w, h)
+        return white_x(img, h // 2) - white_x(img, int(h * 0.36))
 
-
-def test_broken_drag_is_one_swipe():
-    # What the OSOYOO resistive screen reports for one drag to the left.
-    t = tracker()
-    for i, x in enumerate([400, 350, 300, 250, 200]):
-        at = i * 0.1
-        t.down(x, 360, at)
-        t.up(x, 360, at + 0.05)
-        assert t.poll(at + 0.05) is None
-    assert t.poll(0.45 + AFTER_GAP) == NEXT
-
-
-def test_moves_update_the_end_of_the_stroke():
-    t = tracker()
-    t.down(400, 360, 0.0)
-    t.move(250, 360, 0.05)
-    t.move(100, 360, 0.1)
-    t.up(100, 360, 0.15)
-    assert t.poll(0.15 + AFTER_GAP) == NEXT
-
-
-def test_presses_further_apart_than_the_gap_are_separate_taps():
-    t = tracker()
-    t.down(400, 360, 0.0)
-    t.up(400, 360, 0.05)
-    assert t.poll(0.05 + AFTER_GAP) is None
-    t.down(100, 360, 1.0)
-    t.up(100, 360, 1.05)
-    assert t.poll(1.05 + AFTER_GAP) is None
-
-
-def test_each_stroke_is_reported_once():
-    t = tracker()
-    assert swipe(t, (400, 360), (100, 360)) == NEXT
-    assert t.poll(10.0) is None
-
-
-def test_up_without_down_is_ignored():
-    t = tracker()
-    t.up(100, 360, 0.0)
-    assert t.poll(1.0) is None
-
-
-def test_reset_forgets_the_stroke():
-    t = tracker()
-    t.down(400, 360, 0.0)
-    t.up(100, 360, 0.1)
-    t.reset()
-    assert t.poll(1.0) is None
+    assert tip_minus_arm(NEXT) > 0
+    assert tip_minus_arm(PREVIOUS) < 0
 
 
 # Frames are ordered by the number in their name, not alphabetically.

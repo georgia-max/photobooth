@@ -520,6 +520,29 @@ def _draw_centered_banner(img, text):
         y += h + line_gap
 
 
+_frame_button_cache = None
+
+
+def _strip_width_on_screen():
+    return portrait_strip_layout()[2]
+
+
+def _draw_frame_buttons(img):
+    """Draw the ‹ › frame buttons in the black columns beside the strip."""
+    global _frame_button_cache
+
+    if _frame_button_cache is None:
+        boxes = touch.button_boxes(
+            PORTRAIT_UI_W, PORTRAIT_UI_H, _strip_width_on_screen()
+        )
+        _frame_button_cache = [
+            (touch.button_image(direction, w, h), (x, y))
+            for direction, (x, y, w, h) in boxes.items()
+        ]
+    for button, position in _frame_button_cache:
+        img.paste(button, position, button)
+
+
 def update_lcd(img=None, overlay_text=None, fast=False):
     if lcd is None:
         return
@@ -532,8 +555,11 @@ def update_lcd(img=None, overlay_text=None, fast=False):
         if img is None:
             img = compose_portrait_display()
 
-        if overlay_text is not None:
+        if mode == "creation" or overlay_text is not None:
             img = img.copy()
+        if mode == "creation":
+            _draw_frame_buttons(img)
+        if overlay_text is not None:
             _draw_centered_banner(img, overlay_text)
 
         img = img.rotate(PORTRAIT_TO_LCD_ROTATION, expand=True)
@@ -1061,58 +1087,44 @@ button.when_pressed = on_press
 button.when_released = on_release
 
 
-swipes = touch.SwipeTracker(PORTRAIT_UI_W, PORTRAIT_UI_H)
-
-
-def _touch_from_event(event):
-    """("down" | "move" | "up", u, v) for a touch, u and v 0..1 across the screen."""
-    kinds = {
-        pygame.FINGERDOWN: "down",
-        pygame.FINGERMOTION: "move",
-        pygame.FINGERUP: "up",
-    }
-    if event.type in kinds:
-        return kinds[event.type], event.x, event.y
-
-    mouse_kinds = {
-        pygame.MOUSEBUTTONDOWN: "down",
-        pygame.MOUSEMOTION: "move",
-        pygame.MOUSEBUTTONUP: "up",
-    }
-    if event.type in mouse_kinds:
+def _touch_down_from_event(event):
+    """(u, v) for a finger or mouse press, u and v 0..1 across the screen."""
+    if event.type == pygame.FINGERDOWN:
+        return event.x, event.y
+    if event.type == pygame.MOUSEBUTTONDOWN:
         if getattr(event, "touch", False):
             return None  # SDL's mouse copy of a finger event
         screen_w, screen_h = lcd.get_size()
-        return mouse_kinds[event.type], event.pos[0] / screen_w, event.pos[1] / screen_h
+        return event.pos[0] / screen_w, event.pos[1] / screen_h
     return None
 
 
 def handle_touch_events():
-    """Change frame on a finished swipe in create mode. Returns True if it did."""
-    now = time.monotonic()
-    for event in pygame.event.get():
-        t = _touch_from_event(event)
-        if t is None or mode != "creation":
-            continue
-        kind, u, v = t
-        x, y = touch.lcd_to_portrait(
-            u, v, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
-        )
-        getattr(swipes, kind)(x, y, now)
+    """Change frame on a tap of the ‹ › buttons in create mode.
 
-    direction = swipes.poll(time.monotonic())
-    if direction is None:
-        return False
-    change_frame(direction)
-    return True
+    Acts on the press, not the release: the resistive screen often reports
+    one tap as several short presses, and the presses after the first are
+    dropped with the banner that follows. Returns True if it changed frame.
+    """
+    for event in pygame.event.get():
+        point = _touch_down_from_event(event)
+        if point is None or mode != "creation":
+            continue
+        x, _y = touch.lcd_to_portrait(
+            *point, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
+        )
+        direction = touch.tap_direction(x, PORTRAIT_UI_W, _strip_width_on_screen())
+        if direction is not None:
+            change_frame(direction)
+            return True
+    return False
 
 
 def drop_queued_touches():
-    # Touches made while the booth was busy (countdown, anime, a banner)
-    # would fire stale swipes afterwards.
+    # Taps made while the booth was busy (countdown, anime, a banner)
+    # would change frame afterwards.
     if lcd is not None:
         pygame.event.clear()
-    swipes.reset()
 
 resize_live_photos(current_capacity())
 

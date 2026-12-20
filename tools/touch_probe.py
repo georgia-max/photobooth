@@ -4,12 +4,12 @@ On the Pi:
     (stop the booth first if it's running)
     cd ~/photobooth && python3 tools/touch_probe.py
 
-It runs for 60 s (Ctrl+C to stop early) and prints every touch. Then:
-1. Tap the corner that is top-left when you look at the booth upright
-   (portrait). The "portrait" numbers should be near (0, 0).
-2. Swipe left, then right. You should see SWIPE NEXT, then SWIPE PREVIOUS.
-A white dot is drawn where each press starts and ends, and grey dots along
-the drag.
+It runs for 60 s (Ctrl+C to stop early) and prints every press. Hold the
+booth upright (portrait), then:
+1. Tap the top-left corner. The "portrait" numbers should be near (0, 0).
+2. Tap the left edge and the right edge (where the < > buttons are drawn
+   in the booth). They should print "< PREVIOUS button" and "> NEXT button".
+A white dot is drawn where the screen thinks you touched.
 """
 
 import sys
@@ -20,12 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pygame  # noqa: E402
 
-from touch import NEXT, SwipeTracker, lcd_to_portrait  # noqa: E402
+from touch import NEXT, PREVIOUS, lcd_to_portrait, tap_direction  # noqa: E402
 
 # Must match photobooth.py.
 PORTRAIT_UI_W = 480
 PORTRAIT_UI_H = 720
 PORTRAIT_TO_LCD_ROTATION = -90
+STRIP_W = 240  # a 1:3 strip fitted to the 480x720 UI
 
 RUN_SECONDS = 60
 
@@ -63,29 +64,19 @@ def main():
     lcd.fill((0, 0, 0))
     pygame.display.flip()
 
-    swipes = SwipeTracker(PORTRAIT_UI_W, PORTRAIT_UI_H)
     finger_events = 0
     mouse_events = 0
     began = time.monotonic()
     end = began + RUN_SECONDS
-
-    # The probe's own copy of the stroke, only for printing it.
-    stroke_start = stroke_end = lifted_at = None
-    presses = moves = 0
-    touching = False
+    names = {PREVIOUS: "< PREVIOUS button", NEXT: "> NEXT button", None: "middle (nothing)"}
 
     try:
         while time.monotonic() < end:
-            now = time.monotonic()
             for event in pygame.event.get():
-                if event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
+                if event.type in (pygame.FINGERDOWN, pygame.FINGERUP):
                     finger_events += 1
                     u, v = event.x, event.y
-                    kind = {
-                        pygame.FINGERDOWN: "down",
-                        pygame.FINGERMOTION: "move",
-                        pygame.FINGERUP: "up",
-                    }[event.type]
+                    kind = "down" if event.type == pygame.FINGERDOWN else "up"
                 elif event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                     mouse_events += 1
                     if getattr(event, "touch", False):
@@ -98,52 +89,17 @@ def main():
                 px, py = lcd_to_portrait(
                     u, v, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
                 )
-                getattr(swipes, kind)(px, py, now)
-
-                if kind == "move":
-                    moves += 1
-                    pygame.draw.circle(
-                        lcd, (120, 120, 120), (int(u * screen_w), int(v * screen_h)), 3
-                    )
-                else:
-                    print(
-                        f"{(now - began) * 1000:7.0f} ms  {kind:4}  screen ({u:.2f}, {v:.2f})"
-                        f"  portrait ({px:.0f}, {py:.0f})"
-                    )
-                    pygame.draw.circle(
-                        lcd, (255, 255, 255), (int(u * screen_w), int(v * screen_h)), 8
-                    )
-                pygame.display.flip()
-
-                if kind == "down":
-                    if stroke_start is None:
-                        stroke_start = (px, py)
-                    presses += 1
-                    touching = True
-                elif kind == "up":
-                    touching = False
-                    lifted_at = now
-                if stroke_start is not None:
-                    stroke_end = (px, py)
-
-            now = time.monotonic()
-            finished = (
-                stroke_start is not None
-                and not touching
-                and now - lifted_at >= swipes.gap
-            )
-            direction = swipes.poll(now)
-            if finished:
-                dx = stroke_end[0] - stroke_start[0]
-                dy = stroke_end[1] - stroke_start[1]
-                verdict = {NEXT: "SWIPE NEXT", None: "no swipe"}.get(direction, "SWIPE PREVIOUS")
-                print(
-                    f"  STROKE: {presses} press(es), {moves} motion events, "
-                    f"moved {dx:+.0f} px sideways, {dy:+.0f} px up/down "
-                    f"(needs {swipes.min_dx:.0f} sideways) -> {verdict}"
+                line = (
+                    f"{(time.monotonic() - began) * 1000:7.0f} ms  {kind:4}  "
+                    f"screen ({u:.2f}, {v:.2f})  portrait ({px:.0f}, {py:.0f})"
                 )
-                stroke_start = stroke_end = lifted_at = None
-                presses = moves = 0
+                if kind == "down":
+                    line += "  -> " + names[tap_direction(px, PORTRAIT_UI_W, STRIP_W)]
+                print(line)
+                pygame.draw.circle(
+                    lcd, (255, 255, 255), (int(u * screen_w), int(v * screen_h)), 8
+                )
+                pygame.display.flip()
             time.sleep(0.01)
     except KeyboardInterrupt:
         pass

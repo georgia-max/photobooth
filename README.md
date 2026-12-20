@@ -15,12 +15,17 @@ Code for Overtinker's portable photobooth.
 
 ## Touch: changing frames
 
-In create mode, swipe left on the screen for the next frame and right for the
-previous one. It goes through every frame in number order (frame1, frame2, …
-frame10) and wraps around; 3- and 4-photo frames are mixed, and moving to a
-3-photo frame drops a 4th photo already taken. A "3 / 10" banner shows which
-frame is on. Taps do nothing, and swipes made during the countdown, an anime
-conversion or a banner are ignored. Browse mode doesn't use touch.
+In create mode the screen shows a ‹ button left of the strip and a › button
+right of it. Tap › for the next frame and ‹ for the previous one. Anywhere in
+the black column beside the strip counts, not only the drawn button. It goes
+through every frame in number order (frame1, frame2, … frame10) and wraps
+around; 3- and 4-photo frames are mixed, and moving to a 3-photo frame drops
+a 4th photo already taken. A "3 / 10" banner shows which frame is on. Taps on
+the strip do nothing, and taps during the countdown, an anime conversion or a
+banner are ignored. Browse mode doesn't use touch.
+
+Why buttons and not swiping: on this resistive screen the booth only gets where a press
+starts but no positions while the finger moves, so a swipe can't be seen.
 
 ## Touch setup
 
@@ -50,11 +55,12 @@ and needs a firm press.
 
    ```
    sudo cp /boot/firmware/config.txt /boot/firmware/config.txt.bak-touch
-   echo 'dtoverlay=ads7846,cs=1,penirq=25,penirq_pull=2,speed=50000,keep_vref_on=0,swapxy=0,pmax=255,xohms=150,xmin=200,xmax=3900,ymin=200,ymax=3900' | sudo tee -a /boot/firmware/config.txt
+   echo 'dtoverlay=ads7846,cs=1,penirq=25,penirq_pull=2,speed=50000,keep_vref_on=0,swapxy=0,pmax=4095,xohms=150,xmin=200,xmax=3900,ymin=200,ymax=3900' | sudo tee -a /boot/firmware/config.txt
    sudo reboot
    ```
 
-   This line is from OSOYOO's `hdmi480320` script. Don't run that script
+   This line is from OSOYOO's `hdmi480320` script, with `pmax` raised from
+   255 so lighter presses count. Don't run that script
    itself: it rewrites `config.txt`, turns off KMS and undoes the 720×480
    setting. Skip OSOYOO's X11 / `xinput_calibrator` steps too: the booth
    doesn't run a desktop.
@@ -67,10 +73,10 @@ and needs a firm press.
    cd ~/photobooth && python3 tools/touch_probe.py
    ```
 
-   A white dot should land under your finger. Tap the corner that is
-   top-left with the booth upright: it should print `portrait` near
-   `(0, 0)`. Swipe left and right: it should print `SWIPE NEXT` and
-   `SWIPE PREVIOUS`.
+   A white dot should land under your finger. With the booth upright, tap
+   the top-left corner: it should print `portrait` near `(0, 0)`. Tap the
+   left and right edges: they should print `< PREVIOUS button` and
+   `> NEXT button`.
 
 If nothing happens, `grep -i ads7846 /proc/interrupts` after a few presses:
 a count of 0 means the press signal isn't reaching the Pi (check the wires).
