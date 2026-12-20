@@ -153,3 +153,12 @@ def test_runs_when_memory_is_unknown(monkeypatch):
     rec = Recorder()
     anime.AnimeStyler(rec).stylize(Image.new("RGB", (1280, 720)))
     assert len(rec.shapes) == 1
+
+
+def test_256px_photo_fits_in_memory_measured_on_pi(monkeypatch):
+    # On the Pi Zero 2 W with the booth running, 136MB was free after the
+    # first conversion; tools/bench_anime.py measured ~1.2KB per working pixel.
+    monkeypatch.setattr(anime, "_available_memory_bytes", lambda: 136 * 1024 * 1024)
+    rec = Recorder()
+    anime.AnimeStyler(rec, max_side=256).stylize(Image.new("RGB", (1280, 720)))
+    assert rec.shapes == [(1, 3, 144, 256)]

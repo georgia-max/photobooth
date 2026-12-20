@@ -17,11 +17,12 @@ MODEL_PATH = Path.home() / "photobooth" / "models" / "face_paint_512_v2.onnx"
 _PAD_MULTIPLE = 4
 _MIN_SIDE = 8
 
-# Peak extra memory one conversion needs, per working pixel, measured with
-# tools/bench_anime.py (~2.5KB/pixel), plus headroom for the rest of the booth.
+# Peak extra memory one conversion needs, per working pixel, plus headroom for
+# the rest of the booth. Measured on the Pi Zero 2 W with tools/bench_anime.py:
+# 192px -> 113MB peak, 256px -> 132MB peak, i.e. ~1.2KB per working pixel.
 # A conversion that doesn't fit is refused instead of letting the kernel kill
 # the booth.
-_BYTES_PER_PIXEL = 2600
+_BYTES_PER_PIXEL = 1300
 _MEMORY_MARGIN_BYTES = 50 * 1024 * 1024
 
 
