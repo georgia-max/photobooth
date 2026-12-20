@@ -22,10 +22,14 @@ MODEL = "gpt-image-2.6-flare"
 QUALITY = "medium"
 SIZE = "1536x1024"  # the model always answers in 3:2
 TIMEOUT_SECONDS = 60
+# Describes the hand-painted Japanese animated film look rather than naming a
+# studio: same result, and less likely to be refused.
 PROMPT = (
-    "Turn this photo into a high-quality anime illustration. Keep the same "
-    "person, face, expression, pose, clothing, background and framing. "
-    "Clean line art, cel shading, soft natural colors."
+    "Repaint this photo as a frame from a hand-painted Japanese animated film: "
+    "soft watercolor and gouache textures, warm natural light, gentle cel shading, "
+    "simple expressive faces with soft rosy cheeks, lush painterly background, "
+    "nostalgic and cozy mood. Keep the same person, face, expression, pose, "
+    "clothing and framing."
 )
 
 # OPENAI_API_KEY comes from the environment, else from this file.
