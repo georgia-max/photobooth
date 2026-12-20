@@ -1,9 +1,8 @@
 """Check that pygame sees the touch screen the way the booth runs it.
 
 On the Pi:
-    sudo systemctl stop photobooth.service
+    (stop the booth first if it's running)
     cd ~/photobooth && python3 tools/touch_probe.py
-    sudo systemctl start photobooth.service
 
 It runs for 60 s (Ctrl+C to stop early) and prints every touch. Then:
 1. Tap the corner that is top-left when you look at the booth upright
@@ -113,7 +112,14 @@ def main():
     print("")
     print(f"Finger events: {finger_events}, mouse events: {mouse_events}")
     if finger_events == 0 and mouse_events == 0:
-        print("RESULT: pygame got no touches. The booth will need evdev.")
+        if not any("touch" in name.lower() for name in input_devices()):
+            print("RESULT: no touchscreen in the kernel. Check the touch")
+            print("driver line in /boot/firmware/config.txt (README \"Touch setup\").")
+        else:
+            print("RESULT: the kernel has a touchscreen but no touches arrived.")
+            print("Run: grep -i ads7846 /proc/interrupts")
+            print("A count of 0 means the press signal isn't reaching the Pi:")
+            print("check the 6 jumper wires (README \"Touch setup\").")
     else:
         print("RESULT: pygame gets touches. Paste this output back to Claude.")
 

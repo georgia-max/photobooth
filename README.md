@@ -24,28 +24,56 @@ conversion or a banner are ignored. Browse mode doesn't use touch.
 
 ## Touch setup
 
-From OSOYOO's guide for this screen: touch is a USB device, plug-and-play, no
-driver to install.
+The screen's touch is resistive (an XPT2046 chip, which Linux calls
+ADS7846). It talks to the Pi over SPI on the GPIO pins, not over USB or HDMI,
+and needs a firm press.
 
-1. The Zero 2 W has one USB data port (the micro-USB marked **USB**, not
-   **PWR**). Plug a **powered** micro-USB OTG hub into it, then plug both the
-   printer and the screen's Type-C touch port into the hub. The touch port
-   also powers the screen.
-2. Leave the screen's rotation at 0°: don't use the screen's
-   brightness+power rotate, the desktop's Screen Configuration or
-   `xinput_calibrator`. The booth draws the UI turned -90° itself and turns
-   touches back the same way in code.
-3. Check it works:
+1. Power off the Pi and the screen.
+2. The screen isn't stacked on the Pi, so connect 6 jumper wires from the
+   screen's socket to the **same pin numbers** on the Pi. Match the screen
+   end by the labels printed next to its socket:
+
+   | Screen pin | Label | Pi pin | Pi name |
+   | --- | --- | --- | --- |
+   | 19 | TP_SI | 19 | GPIO 10 (MOSI) |
+   | 20 | GND | 20 | GND |
+   | 21 | TP_SO | 21 | GPIO 9 (MISO) |
+   | 22 | TP_IRQ | 22 | GPIO 25 |
+   | 23 | TP_SCK | 23 | GPIO 11 (SCLK) |
+   | 26 | TP_CS | 26 | GPIO 7 (CE1) |
+
+   Don't connect the screen's 5V pins (2 and 4): the screen has its own
+   power. The button on GPIO 16 (pin 36) doesn't use any of these pins.
+
+3. Turn on the touch driver. Check that the last `[...]` section in
+   `/boot/firmware/config.txt` is `[all]` (add `[all]` if not), then:
 
    ```
-   sudo systemctl stop photobooth.service
+   sudo cp /boot/firmware/config.txt /boot/firmware/config.txt.bak-touch
+   echo 'dtoverlay=ads7846,cs=1,penirq=25,penirq_pull=2,speed=50000,keep_vref_on=0,swapxy=0,pmax=255,xohms=150,xmin=200,xmax=3900,ymin=200,ymax=3900' | sudo tee -a /boot/firmware/config.txt
+   sudo reboot
+   ```
+
+   This line is from OSOYOO's `hdmi480320` script. Don't run that script
+   itself: it rewrites `config.txt`, turns off KMS and undoes the 720×480
+   setting. Skip OSOYOO's X11 / `xinput_calibrator` steps too: the booth
+   doesn't run a desktop.
+
+4. Leave the screen's rotation at 0°. The booth draws the UI turned -90°
+   itself and turns touches back the same way in code.
+5. Check it works (stop the booth first if it's running):
+
+   ```
    cd ~/photobooth && python3 tools/touch_probe.py
-   sudo systemctl start photobooth.service
    ```
 
-   Tap the corner that is top-left with the booth upright: it should print
-   `portrait` near `(0, 0)`. Swipe left and right: it should print
-   `SWIPE NEXT` and `SWIPE PREVIOUS`.
+   A white dot should land under your finger. Tap the corner that is
+   top-left with the booth upright: it should print `portrait` near
+   `(0, 0)`. Swipe left and right: it should print `SWIPE NEXT` and
+   `SWIPE PREVIOUS`.
+
+If nothing happens, `grep -i ads7846 /proc/interrupts` after a few presses:
+a count of 0 means the press signal isn't reaching the Pi (check the wires).
 
 ## Screen setup
 
