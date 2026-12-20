@@ -40,13 +40,21 @@ Four short presses turns the photos in the current strip into anime style
 
    `scp -r tools username@photobooth.local:~/photobooth/`
 
-6. Pick the photo size for the Pi's memory. With the booth stopped, run
-   `python tools/bench_anime.py <a capture.jpg> 256` (then 384, 512), and set
-   `ANIME_MAX_SIDE` in `photobooth.py` to the largest size that converts in
-   30 s or less and leaves at least 150 MB free in `free -m`.
+6. Pick the photo size for the Pi's memory. `ANIME_MAX_SIDE` in
+   `photobooth.py` starts at 256. To try a bigger size:
+   1. With the booth running, cycle through every frame (2 presses) and fill a
+      strip, then note the booth's memory: `ps -o rss= -C python3` (KB).
+   2. Stop the booth (`sudo systemctl stop photobooth.service`), note
+      `MemAvailable` from `grep MemAvailable /proc/meminfo`, then run
+      `python tools/bench_anime.py <a capture.jpg> 384` (and 512).
+   3. A size fits if `second` is 30 s or less and
+      booth memory + (bench `peak_rss` − 70 MB) is at least 100 MB below `MemAvailable`.
 
-If the model or ONNX Runtime is missing, four presses shows `ANIME UNAVAILABLE`
-and the booth keeps working.
+   Each conversion also checks free memory first and shows `ANIME UNAVAILABLE`
+   instead of running out of memory.
+
+If the model or ONNX Runtime is missing, the model fails, or memory is short,
+four presses shows `ANIME UNAVAILABLE` and the booth keeps working.
 
 Run the tests on a laptop:
 

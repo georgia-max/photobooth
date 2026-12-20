@@ -61,7 +61,7 @@ PRINT_SCALE = 96
 
 # Long side (px) photos are shrunk to before anime conversion. Set from
 # tools/bench_anime.py on the Pi: bigger looks better but needs more memory.
-ANIME_MAX_SIDE = 384
+ANIME_MAX_SIDE = 256
 
 
 picam2 = Picamera2()
@@ -630,7 +630,17 @@ def _stylize_into_cache(photo, banner):
         return
     print(banner)
     update_lcd(overlay_text=banner)
+    _free_memory_for_conversion()
     _anime_cache[id(photo)] = (photo, styler.stylize(photo))
+
+
+def _free_memory_for_conversion():
+    # A conversion needs ~2.5KB per working pixel on a 512MB Pi. These caches
+    # are rebuilt on demand, so drop them first.
+    _clear_photo_cache()
+    for index in list(_frame_img_cache):
+        if index != current_frame_index:
+            del _frame_img_cache[index]
 
 
 def _drop_queued_presses():
@@ -677,6 +687,8 @@ def toggle_anime():
     _invalidate_live_preview()
     save_preview()
     flash_message("ANIME ON", seconds=0.6)
+    # Presses made while the result was being drawn are stale too.
+    _drop_queued_presses()
 
 
 def take_next_photo():
@@ -698,13 +710,12 @@ def take_next_photo():
         img.thumbnail((CAPTURE_W, CAPTURE_H), Image.BILINEAR)
     live_photos[current_slot] = img
 
-    if anime_on:
+    converted = anime_on
+    if converted:
         try:
             _stylize_into_cache(img, "ANIME...")
         except anime.AnimeUnavailable as e:
             _anime_unavailable(e)
-        finally:
-            _drop_queued_presses()
 
     current_slot += 1
 
@@ -713,6 +724,11 @@ def take_next_photo():
     if current_slot >= capacity:
         print("Strip full. Press again to save and start a new strip.")
         flash_message("STRIP FULL", seconds=0.6)
+
+    if converted:
+        # Presses made during the conversion or the redraw would fire stale
+        # actions (a surprise photo or saving the strip).
+        _drop_queued_presses()
 
 
 def browsable_paths():
