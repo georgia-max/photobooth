@@ -122,6 +122,9 @@ takes about 8–10 s. It costs roughly $0.04 per photo.
 
    `sudo nmcli device wifi connect "<hotspot name>" password "<password>"`
 
+   To save the hotspot so the Pi joins it on its own, with home Wi-Fi as a
+   fallback, follow [docs/hotspot-setup.md](docs/hotspot-setup.md).
+
 4. Get the code on the Pi: `cd ~/photobooth && git pull` (or `scp anime.py photobooth.py`).
 
 Nothing else needs installing: `anime.py` only uses Python's standard library
