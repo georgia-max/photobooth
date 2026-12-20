@@ -1,131 +1,142 @@
-"""Turn photos into anime style with AnimeGANv2.
+"""Turn photos into anime style with OpenAI's image-edit API.
 
 The rest of the booth only needs `AnimeStyler.stylize(img) -> img` and
-`AnimeUnavailable`. Model loading, resizing, padding and array conversion stay
-in here.
+`AnimeUnavailable`. Cropping, the HTTP request, the API key and error handling
+stay in here. Only the Python standard library and Pillow are used, so the Pi
+needs nothing new installed.
 """
 
+import base64
+import io
+import json
+import os
+import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
-MODEL_PATH = Path.home() / "photobooth" / "models" / "face_paint_512_v2.onnx"
+API_URL = "https://api.openai.com/v1/images/edits"
+MODEL = "gpt-image-2.6-flare"
+QUALITY = "medium"
+SIZE = "1536x1024"  # the model always answers in 3:2
+TIMEOUT_SECONDS = 60
+PROMPT = (
+    "Turn this photo into a high-quality anime illustration. Keep the same "
+    "person, face, expression, pose, clothing, background and framing. "
+    "Clean line art, cel shading, soft natural colors."
+)
 
-# The generator downsamples twice by 2, so inputs are padded to a multiple of 4,
-# and its reflect padding needs each side to be at least 8 px.
-_PAD_MULTIPLE = 4
-_MIN_SIDE = 8
+# OPENAI_API_KEY comes from the environment, else from this file.
+ENV_FILE = Path.home() / ".photobooth.env"
 
-# Peak extra memory one conversion needs, per working pixel, plus headroom for
-# the rest of the booth. Measured on the Pi Zero 2 W with tools/bench_anime.py:
-# 192px -> 113MB peak, 256px -> 132MB peak, i.e. ~1.2KB per working pixel.
-# A conversion that doesn't fit is refused instead of letting the kernel kill
-# the booth.
-_BYTES_PER_PIXEL = 1300
-_MEMORY_MARGIN_BYTES = 50 * 1024 * 1024
+_ASPECT = 3 / 2
 
 
 class AnimeUnavailable(Exception):
-    """The anime model can't run here (runtime or model file missing/broken)."""
+    """The anime conversion can't run right now (no key, no network, API error)."""
 
 
-def _available_memory_bytes():
-    """MemAvailable from /proc/meminfo, or None where that doesn't exist."""
+def _read_api_key():
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if key:
+        return key
     try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
+        for line in ENV_FILE.read_text().splitlines():
+            name, sep, value = line.partition("=")
+            if sep and name.strip() == "OPENAI_API_KEY":
+                key = value.strip().strip("'\"")
+                if key:
+                    return key
+    except OSError:
         pass
-    return None
+    raise AnimeUnavailable(f"no OPENAI_API_KEY in the environment or {ENV_FILE}")
 
 
-def _padded(n):
-    return max(_MIN_SIDE, -(-n // _PAD_MULTIPLE) * _PAD_MULTIPLE)
+def _multipart(fields, filename, data):
+    boundary = uuid.uuid4().hex
+    body = b""
+    for name, value in fields.items():
+        body += (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n"
+        ).encode()
+    body += (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="image"; '
+        f'filename="{filename}"\r\nContent-Type: image/jpeg\r\n\r\n'
+    ).encode() + data + b"\r\n"
+    body += f"--{boundary}--\r\n".encode()
+    return body, f"multipart/form-data; boundary={boundary}"
 
 
-def _load_default_generator():
-    """Load the AnimeGANv2 ONNX model as a callable on NCHW float32 arrays."""
-    path = MODEL_PATH
-    if not path.exists():
-        raise AnimeUnavailable(f"anime model not found: {path}")
+def openai_client(jpeg_bytes):
+    """Send a JPEG to OpenAI image edits; return the anime image's bytes."""
+    key = _read_api_key()
 
+    def redact(text):
+        return text.replace(key, "***")
+
+    body, content_type = _multipart(
+        {"model": MODEL, "prompt": PROMPT, "quality": QUALITY, "size": SIZE, "n": "1"},
+        "photo.jpg",
+        jpeg_bytes,
+    )
+    request = urllib.request.Request(
+        API_URL,
+        data=body,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": content_type},
+    )
     try:
-        import onnxruntime as ort
-    except ImportError as e:
-        raise AnimeUnavailable("onnxruntime is not installed") from e
-
-    try:
-        options = ort.SessionOptions()
-        # Keep memory low on a 512MB Pi Zero 2 W.
-        options.enable_cpu_mem_arena = False
-        # Memory patterns grow peak memory by ~40% on the second run.
-        options.enable_mem_pattern = False
-        options.intra_op_num_threads = 4
-        session = ort.InferenceSession(
-            str(path), sess_options=options, providers=["CPUExecutionProvider"]
-        )
-        input_name = session.get_inputs()[0].name
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            reply = json.load(response)
+        return base64.b64decode(reply["data"][0]["b64_json"])
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read())["error"]["message"]
+        except Exception:
+            detail = e.reason
+        raise AnimeUnavailable(redact(f"OpenAI HTTP {e.code}: {detail}")) from None
     except Exception as e:
-        raise AnimeUnavailable(f"could not load anime model {path}: {e}") from e
+        raise AnimeUnavailable(redact(f"OpenAI request failed: {e}")) from None
 
-    def generator(x):
-        return session.run(None, {input_name: x})[0]
 
-    return generator
+def _center_crop(img, aspect):
+    w, h = img.size
+    if w / h > aspect:
+        new_w = max(1, round(h * aspect))
+        left = (w - new_w) // 2
+        return img.crop((left, 0, left + new_w, h))
+    new_h = max(1, round(w / aspect))
+    top = (h - new_h) // 2
+    return img.crop((0, top, w, top + new_h))
 
 
 class AnimeStyler:
-    def __init__(self, generator=None, max_side=384):
-        self._generator = generator
-        self.max_side = max_side
+    def __init__(self, client=None):
+        self._client = client or openai_client
 
     def stylize(self, img):
-        """Return an anime-style RGB copy of `img`, the same size as `img`.
+        """Return an anime version of the center 3:2 part of `img`.
 
-        Blocks for several seconds on a Pi. The first call also loads the
-        model. Raises AnimeUnavailable if the model can't be loaded.
+        The result has the size of that crop (1280x720 -> 1080x720). Takes
+        ~8 s over the network. Safe to call from several threads at once.
+        Raises AnimeUnavailable on any failure.
         """
-        if self._generator is None:
-            self._generator = _load_default_generator()
+        crop = _center_crop(img.convert("RGB"), _ASPECT)
+        buf = io.BytesIO()
+        crop.save(buf, "JPEG", quality=90)
 
-        img = img.convert("RGB")
-        orig_size = img.size
-
-        work = img
-        long_side = max(img.size)
-        if long_side > self.max_side:
-            scale = self.max_side / long_side
-            work = img.resize(
-                (max(1, round(img.width * scale)), max(1, round(img.height * scale))),
-                Image.LANCZOS,
-            )
-
-        arr = np.asarray(work, dtype=np.float32)
-        h, w = arr.shape[:2]
-        ph, pw = _padded(h), _padded(w)
-        arr = np.pad(arr, ((0, ph - h), (0, pw - w), (0, 0)), mode="edge")
-
-        needed = ph * pw * _BYTES_PER_PIXEL + _MEMORY_MARGIN_BYTES
-        available = _available_memory_bytes()
-        if available is not None and available < needed:
-            raise AnimeUnavailable(
-                f"not enough memory: need ~{needed >> 20}MB, have {available >> 20}MB"
-            )
-
-        x = (arr / 127.5 - 1.0).transpose(2, 0, 1)[np.newaxis].astype(np.float32)
         try:
-            y = np.asarray(self._generator(x), dtype=np.float32)
+            reply = self._client(buf.getvalue())
+        except AnimeUnavailable:
+            raise
         except Exception as e:
-            raise AnimeUnavailable(f"anime model failed: {e}") from e
-        if y.shape != x.shape:
-            raise AnimeUnavailable(f"anime model returned {y.shape}, expected {x.shape}")
-        y = y[0, :, :h, :w]
+            raise AnimeUnavailable(f"anime conversion failed: {e}") from None
 
-        out = ((y * 0.5 + 0.5).clip(0, 1) * 255).round().astype(np.uint8)
-        result = Image.fromarray(out.transpose(1, 2, 0), "RGB")
-        if result.size != orig_size:
-            result = result.resize(orig_size, Image.LANCZOS)
-        return result
+        try:
+            out = Image.open(io.BytesIO(reply))
+            out.load()
+        except Exception as e:
+            raise AnimeUnavailable(f"anime reply was not an image: {e}") from None
+        return out.convert("RGB").resize(crop.size, Image.LANCZOS)

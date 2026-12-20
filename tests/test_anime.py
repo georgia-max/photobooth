@@ -1,164 +1,182 @@
-import importlib
-import sys
+import base64
+import io
+import json
+import os
+import urllib.error
+import urllib.request
 
-import numpy as np
 import pytest
 from PIL import Image
 
 import anime
 
 
-def invert(x):
-    assert x.dtype == np.float32 and x.shape[:2] == (1, 3)
-    assert x.shape[2] % 4 == 0 and x.shape[3] % 4 == 0
-    assert x.min() >= -1.0 and x.max() <= 1.0
-    return -x
+def png_bytes(size, color=(200, 100, 50)):
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
 
 
-class Recorder:
-    def __init__(self):
-        self.shapes = []
+class FakeClient:
+    """Stands in for OpenAI: records what was sent, returns a 1536x1024 image."""
 
-    def __call__(self, x):
-        self.shapes.append(x.shape)
-        return x
+    def __init__(self, reply=None):
+        self.sent = []
+        self.reply = reply if reply is not None else png_bytes((1536, 1024))
 
-
-def test_keeps_size_and_mode():
-    out = anime.AnimeStyler(invert).stylize(Image.new("RGB", (1280, 720), (10, 20, 30)))
-    assert out.size == (1280, 720) and out.mode == "RGB"
+    def __call__(self, jpeg_bytes):
+        self.sent.append(jpeg_bytes)
+        return self.reply
 
 
-def test_applies_generator_and_converts_range():
-    out = anime.AnimeStyler(invert).stylize(Image.new("RGB", (64, 48), (200, 50, 0)))
-    r, g, b = out.getpixel((32, 24))
-    assert abs(r - 55) <= 2 and abs(g - 205) <= 2 and abs(b - 255) <= 2
+@pytest.fixture
+def no_key(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(anime, "ENV_FILE", tmp_path / "missing.env")
 
 
-def test_odd_sizes():
-    for size in [(1281, 721), (33, 17), (1, 1)]:
-        assert anime.AnimeStyler(invert).stylize(Image.new("RGB", size)).size == size
+@pytest.fixture
+def key_file(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    env = tmp_path / ".photobooth.env"
+    env.write_text("# booth secrets\nOPENAI_API_KEY=sk-test-123\n")
+    monkeypatch.setattr(anime, "ENV_FILE", env)
+    return "sk-test-123"
 
 
-def test_downscales_long_side_to_max_side():
-    rec = Recorder()
-    anime.AnimeStyler(rec, max_side=384).stylize(Image.new("RGB", (1280, 720)))
-    assert rec.shapes == [(1, 3, 216, 384)]
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
-def test_does_not_upscale_small_images():
-    rec = Recorder()
-    anime.AnimeStyler(rec, max_side=384).stylize(Image.new("RGB", (100, 60)))
-    assert rec.shapes == [(1, 3, 60, 100)]
+def image_reply():
+    reply = {"data": [{"b64_json": base64.b64encode(png_bytes((1536, 1024))).decode()}]}
+    return FakeResponse(json.dumps(reply).encode())
 
 
-def test_non_rgb_input():
-    for mode in ["RGBA", "L"]:
-        out = anime.AnimeStyler(invert).stylize(Image.new(mode, (50, 30)))
-        assert out.mode == "RGB" and out.size == (50, 30)
+# --- AnimeStyler with a fake client -------------------------------------------
+
+def test_sends_center_3x2_crop_as_jpeg():
+    client = FakeClient()
+    anime.AnimeStyler(client).stylize(Image.new("RGB", (1280, 720)))
+    sent = Image.open(io.BytesIO(client.sent[0]))
+    assert sent.format == "JPEG"
+    assert sent.size == (1080, 720)
 
 
-def test_missing_model_raises(monkeypatch, tmp_path):
-    monkeypatch.setattr(anime, "MODEL_PATH", tmp_path / "nope.onnx")
+def test_returns_rgb_at_crop_size():
+    out = anime.AnimeStyler(FakeClient()).stylize(Image.new("RGB", (1280, 720)))
+    assert out.mode == "RGB" and out.size == (1080, 720)
+
+
+def test_portrait_input_is_cropped_to_3x2():
+    client = FakeClient()
+    out = anime.AnimeStyler(client).stylize(Image.new("RGB", (720, 1280)))
+    assert Image.open(io.BytesIO(client.sent[0])).size == (720, 480)
+    assert out.size == (720, 480)
+
+
+def test_non_rgb_input_is_sent_as_rgb_jpeg():
+    client = FakeClient()
+    anime.AnimeStyler(client).stylize(Image.new("RGBA", (300, 200)))
+    assert Image.open(io.BytesIO(client.sent[0])).mode == "RGB"
+
+
+def test_client_error_becomes_unavailable():
+    def broken(jpeg_bytes):
+        raise OSError("network is unreachable")
+
     with pytest.raises(anime.AnimeUnavailable):
-        anime.AnimeStyler().stylize(Image.new("RGB", (8, 8)))
+        anime.AnimeStyler(broken).stylize(Image.new("RGB", (300, 200)))
 
 
-def test_missing_onnxruntime_raises(monkeypatch, tmp_path):
-    model = tmp_path / "m.onnx"
-    model.write_bytes(b"x")
-    monkeypatch.setattr(anime, "MODEL_PATH", model)
-    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+def test_undecodable_reply_becomes_unavailable():
     with pytest.raises(anime.AnimeUnavailable):
-        anime.AnimeStyler().stylize(Image.new("RGB", (8, 8)))
+        anime.AnimeStyler(FakeClient(reply=b"not an image")).stylize(
+            Image.new("RGB", (300, 200))
+        )
 
 
-def test_corrupt_model_raises(monkeypatch, tmp_path):
-    pytest.importorskip("onnxruntime")
-    model = tmp_path / "m.onnx"
-    model.write_bytes(b"not a model")
-    monkeypatch.setattr(anime, "MODEL_PATH", model)
+# --- The default OpenAI client, with the network faked ------------------------
+
+def test_missing_key_raises_without_network(no_key, monkeypatch):
+    def no_network(*args, **kwargs):
+        raise AssertionError("must not call the network without a key")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    with pytest.raises(anime.AnimeUnavailable, match="OPENAI_API_KEY"):
+        anime.AnimeStyler().stylize(Image.new("RGB", (300, 200)))
+
+
+def test_sends_key_model_and_quality_and_decodes_reply(key_file, monkeypatch):
+    seen = {}
+
+    def fake_urlopen(req, timeout):
+        seen["url"] = req.full_url
+        seen["auth"] = req.get_header("Authorization")
+        seen["body"] = req.data
+        seen["timeout"] = timeout
+        return image_reply()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    out = anime.AnimeStyler().stylize(Image.new("RGB", (1280, 720)))
+
+    assert out.size == (1080, 720)
+    assert seen["url"] == "https://api.openai.com/v1/images/edits"
+    assert seen["auth"] == f"Bearer {key_file}"
+    assert seen["timeout"] == 60
+    for field in [b"gpt-image-2.6-flare", b"medium", b"1536x1024"]:
+        assert field in seen["body"]
+
+
+def test_env_var_key_wins_over_file(key_file, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+    seen = {}
+
+    def fake_urlopen(req, timeout):
+        seen["auth"] = req.get_header("Authorization")
+        return image_reply()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    anime.AnimeStyler().stylize(Image.new("RGB", (300, 200)))
+    assert seen["auth"] == "Bearer sk-from-env"
+
+
+def test_http_error_becomes_unavailable_without_leaking_key(key_file, monkeypatch):
+    def rejected(req, timeout):
+        body = json.dumps({"error": {"message": f"Incorrect API key provided: {key_file}"}})
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(body.encode()))
+
+    monkeypatch.setattr(urllib.request, "urlopen", rejected)
+    with pytest.raises(anime.AnimeUnavailable) as err:
+        anime.AnimeStyler().stylize(Image.new("RGB", (300, 200)))
+    assert key_file not in str(err.value)
+    assert "401" in str(err.value)
+
+
+def test_timeout_becomes_unavailable(key_file, monkeypatch):
+    def slow(req, timeout):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
     with pytest.raises(anime.AnimeUnavailable):
-        anime.AnimeStyler().stylize(Image.new("RGB", (8, 8)))
+        anime.AnimeStyler().stylize(Image.new("RGB", (300, 200)))
 
 
-def test_import_does_not_load_onnxruntime():
-    sys.modules.pop("onnxruntime", None)
-    importlib.reload(anime)
-    assert "onnxruntime" not in sys.modules
-
-
-def test_repeat_conversions_do_not_grow_memory():
-    # The booth converts many photos in one process, so the second and later
-    # conversions must not use more memory than the first.
-    pytest.importorskip("onnxruntime")
-    model = __import__("pathlib").Path(__file__).resolve().parent.parent / "models" / "face_paint_512_v2.onnx"
-    if not model.exists():
-        pytest.skip("export the model first: tools/export_onnx.py")
-    import subprocess
-    script = (
-        "import resource, sys; import anime; from pathlib import Path;"
-        "from PIL import Image;"
-        f"anime.MODEL_PATH = Path({str(model)!r});"
-        "s = anime.AnimeStyler(max_side=384); img = Image.new('RGB', (384, 256));"
-        "mb = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss;"
-        "s.stylize(img); first = mb(); s.stylize(img); s.stylize(img);"
-        "print(first, mb())"
+def test_reply_without_image_becomes_unavailable(key_file, monkeypatch):
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda req, timeout: FakeResponse(b'{"data": []}')
     )
-    out = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, check=True,
-        cwd=model.parent.parent,
-    ).stdout.split()
-    first, after = int(out[0]), int(out[1])
-    assert after - first < 0.1 * first
-
-
-def _real_model_or_skip():
-    pytest.importorskip("onnxruntime")
-    model = __import__("pathlib").Path(__file__).resolve().parent.parent / "models" / "face_paint_512_v2.onnx"
-    if not model.exists():
-        pytest.skip("export the model first: tools/export_onnx.py")
-    return model
-
-
-def test_generator_error_raises_unavailable():
-    def broken(x):
-        raise RuntimeError("Got invalid dimensions for input")
     with pytest.raises(anime.AnimeUnavailable):
-        anime.AnimeStyler(broken).stylize(Image.new("RGB", (64, 48)))
+        anime.AnimeStyler().stylize(Image.new("RGB", (300, 200)))
 
 
-def test_wrong_output_shape_raises_unavailable():
-    with pytest.raises(anime.AnimeUnavailable):
-        anime.AnimeStyler(lambda x: x[:, :, :8, :8]).stylize(Image.new("RGB", (64, 48)))
+# --- Opt-in live call (costs ~$0.04): RUN_LIVE_OPENAI=1 pytest -k live ---------
 
-
-def test_real_model_keeps_tiny_and_thin_sizes(monkeypatch):
-    monkeypatch.setattr(anime, "MODEL_PATH", _real_model_or_skip())
-    styler = anime.AnimeStyler()
-    for size in [(1, 1), (2000, 3), (3, 2000), (1281, 721)]:
-        assert styler.stylize(Image.new("RGB", size, (90, 120, 150))).size == size
-
-
-def test_refuses_when_memory_is_too_low(monkeypatch):
-    monkeypatch.setattr(anime, "_available_memory_bytes", lambda: 10 * 1024 * 1024)
-    rec = Recorder()
-    with pytest.raises(anime.AnimeUnavailable):
-        anime.AnimeStyler(rec).stylize(Image.new("RGB", (1280, 720)))
-    assert rec.shapes == []
-
-
-def test_runs_when_memory_is_unknown(monkeypatch):
-    monkeypatch.setattr(anime, "_available_memory_bytes", lambda: None)
-    rec = Recorder()
-    anime.AnimeStyler(rec).stylize(Image.new("RGB", (1280, 720)))
-    assert len(rec.shapes) == 1
-
-
-def test_256px_photo_fits_in_memory_measured_on_pi(monkeypatch):
-    # On the Pi Zero 2 W with the booth running, 136MB was free after the
-    # first conversion; tools/bench_anime.py measured ~1.2KB per working pixel.
-    monkeypatch.setattr(anime, "_available_memory_bytes", lambda: 136 * 1024 * 1024)
-    rec = Recorder()
-    anime.AnimeStyler(rec, max_side=256).stylize(Image.new("RGB", (1280, 720)))
-    assert rec.shapes == [(1, 3, 144, 256)]
+@pytest.mark.skipif(os.environ.get("RUN_LIVE_OPENAI") != "1", reason="set RUN_LIVE_OPENAI=1")
+def test_live_openai_conversion():
+    out = anime.AnimeStyler().stylize(Image.new("RGB", (480, 320), (120, 160, 200)))
+    assert out.size == (480, 320) and out.mode == "RGB"
