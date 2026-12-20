@@ -1065,37 +1065,46 @@ swipes = touch.SwipeTracker(PORTRAIT_UI_W, PORTRAIT_UI_H)
 
 
 def _touch_from_event(event):
-    """(kind, finger, u, v) for a touch, u and v 0..1 across the screen."""
-    if event.type in (pygame.FINGERDOWN, pygame.FINGERUP):
-        kind = "down" if event.type == pygame.FINGERDOWN else "up"
-        return kind, event.finger_id, event.x, event.y
-    if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+    """("down" | "move" | "up", u, v) for a touch, u and v 0..1 across the screen."""
+    kinds = {
+        pygame.FINGERDOWN: "down",
+        pygame.FINGERMOTION: "move",
+        pygame.FINGERUP: "up",
+    }
+    if event.type in kinds:
+        return kinds[event.type], event.x, event.y
+
+    mouse_kinds = {
+        pygame.MOUSEBUTTONDOWN: "down",
+        pygame.MOUSEMOTION: "move",
+        pygame.MOUSEBUTTONUP: "up",
+    }
+    if event.type in mouse_kinds:
         if getattr(event, "touch", False):
             return None  # SDL's mouse copy of a finger event
         screen_w, screen_h = lcd.get_size()
-        kind = "down" if event.type == pygame.MOUSEBUTTONDOWN else "up"
-        return kind, "mouse", event.pos[0] / screen_w, event.pos[1] / screen_h
+        return mouse_kinds[event.type], event.pos[0] / screen_w, event.pos[1] / screen_h
     return None
 
 
 def handle_touch_events():
-    """Change frame on a swipe in create mode. Returns True if it did."""
+    """Change frame on a finished swipe in create mode. Returns True if it did."""
+    now = time.monotonic()
     for event in pygame.event.get():
         t = _touch_from_event(event)
         if t is None or mode != "creation":
             continue
-        kind, finger, u, v = t
+        kind, u, v = t
         x, y = touch.lcd_to_portrait(
             u, v, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
         )
-        if kind == "down":
-            swipes.down(finger, x, y)
-            continue
-        direction = swipes.up(finger, x, y)
-        if direction is not None:
-            change_frame(direction)
-            return True
-    return False
+        getattr(swipes, kind)(x, y, now)
+
+    direction = swipes.poll(time.monotonic())
+    if direction is None:
+        return False
+    change_frame(direction)
+    return True
 
 
 def drop_queued_touches():

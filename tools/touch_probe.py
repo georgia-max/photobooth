@@ -65,63 +65,85 @@ def main():
 
     swipes = SwipeTracker(PORTRAIT_UI_W, PORTRAIT_UI_H)
     finger_events = 0
-    moves = 0
-    down_at = None
     mouse_events = 0
-    end = time.monotonic() + RUN_SECONDS
+    began = time.monotonic()
+    end = began + RUN_SECONDS
+
+    # The probe's own copy of the stroke, only for printing it.
+    stroke_start = stroke_end = lifted_at = None
+    presses = moves = 0
+    touching = False
 
     try:
         while time.monotonic() < end:
+            now = time.monotonic()
             for event in pygame.event.get():
-                if event.type == pygame.FINGERMOTION:
-                    moves += 1
-                    pygame.draw.circle(
-                        lcd, (120, 120, 120),
-                        (int(event.x * screen_w), int(event.y * screen_h)), 3,
-                    )
-                    pygame.display.flip()
-                    continue
-                if event.type in (pygame.FINGERDOWN, pygame.FINGERUP):
+                if event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
                     finger_events += 1
-                    u, v, finger = event.x, event.y, event.finger_id
-                    kind = "down" if event.type == pygame.FINGERDOWN else "up"
-                    source = "finger"
+                    u, v = event.x, event.y
+                    kind = {
+                        pygame.FINGERDOWN: "down",
+                        pygame.FINGERMOTION: "move",
+                        pygame.FINGERUP: "up",
+                    }[event.type]
                 elif event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                     mouse_events += 1
                     if getattr(event, "touch", False):
                         continue  # SDL's copy of a finger event
-                    u, v, finger = event.pos[0] / screen_w, event.pos[1] / screen_h, "mouse"
+                    u, v = event.pos[0] / screen_w, event.pos[1] / screen_h
                     kind = "down" if event.type == pygame.MOUSEBUTTONDOWN else "up"
-                    source = "mouse"
                 else:
                     continue
 
                 px, py = lcd_to_portrait(
                     u, v, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
                 )
-                print(
-                    f"{source} {kind}: screen ({u:.2f}, {v:.2f}) "
-                    f"-> portrait ({px:.0f}, {py:.0f})"
-                )
-                pygame.draw.circle(
-                    lcd, (255, 255, 255), (int(u * screen_w), int(v * screen_h)), 8
-                )
+                getattr(swipes, kind)(px, py, now)
+
+                if kind == "move":
+                    moves += 1
+                    pygame.draw.circle(
+                        lcd, (120, 120, 120), (int(u * screen_w), int(v * screen_h)), 3
+                    )
+                else:
+                    print(
+                        f"{(now - began) * 1000:7.0f} ms  {kind:4}  screen ({u:.2f}, {v:.2f})"
+                        f"  portrait ({px:.0f}, {py:.0f})"
+                    )
+                    pygame.draw.circle(
+                        lcd, (255, 255, 255), (int(u * screen_w), int(v * screen_h)), 8
+                    )
                 pygame.display.flip()
 
                 if kind == "down":
-                    moves = 0
-                    down_at = (px, py)
-                    swipes.down(finger, px, py)
-                else:
-                    direction = swipes.up(finger, px, py)
-                    if down_at is not None:
-                        dx, dy = px - down_at[0], py - down_at[1]
-                        print(
-                            f"  moved {dx:+.0f} px sideways, {dy:+.0f} px up/down, "
-                            f"{moves} motion events (swipe needs {swipes.min_dx:.0f} sideways)"
-                        )
-                    if direction is not None:
-                        print("SWIPE NEXT" if direction == NEXT else "SWIPE PREVIOUS")
+                    if stroke_start is None:
+                        stroke_start = (px, py)
+                    presses += 1
+                    touching = True
+                elif kind == "up":
+                    touching = False
+                    lifted_at = now
+                if stroke_start is not None:
+                    stroke_end = (px, py)
+
+            now = time.monotonic()
+            finished = (
+                stroke_start is not None
+                and not touching
+                and now - lifted_at >= swipes.gap
+            )
+            direction = swipes.poll(now)
+            if finished:
+                dx = stroke_end[0] - stroke_start[0]
+                dy = stroke_end[1] - stroke_start[1]
+                verdict = {NEXT: "SWIPE NEXT", None: "no swipe"}.get(direction, "SWIPE PREVIOUS")
+                print(
+                    f"  STROKE: {presses} press(es), {moves} motion events, "
+                    f"moved {dx:+.0f} px sideways, {dy:+.0f} px up/down "
+                    f"(needs {swipes.min_dx:.0f} sideways) -> {verdict}"
+                )
+                stroke_start = stroke_end = lifted_at = None
+                presses = moves = 0
             time.sleep(0.01)
     except KeyboardInterrupt:
         pass

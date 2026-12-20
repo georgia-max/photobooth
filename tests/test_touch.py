@@ -5,6 +5,7 @@ import pytest
 from touch import (
     NEXT,
     PREVIOUS,
+    STROKE_GAP_SECONDS,
     SwipeTracker,
     frame_sort_key,
     lcd_to_portrait,
@@ -46,15 +47,24 @@ def test_unsupported_rotation_is_refused():
         lcd_to_portrait(0.5, 0.5, 45, UI_W, UI_H)
 
 
-# SwipeTracker works in portrait pixels.
+# SwipeTracker works in portrait pixels and seconds. A resistive screen
+# breaks one drag into many short presses, so presses less than
+# STROKE_GAP_SECONDS apart are one stroke, judged once the finger has been
+# off for that long.
 
-def swipe(tracker, start, end, finger=0):
-    tracker.down(finger, *start)
-    return tracker.up(finger, *end)
+GAP = STROKE_GAP_SECONDS
+# Poll a little after the gap so float rounding can't land just short of it.
+AFTER_GAP = GAP + 0.01
 
 
 def tracker():
     return SwipeTracker(UI_W, UI_H)
+
+
+def swipe(t, start, end, at=0.0):
+    t.down(*start, at)
+    t.up(*end, at + 0.1)
+    return t.poll(at + 0.1 + AFTER_GAP)
 
 
 def test_swipe_left_is_next():
@@ -82,29 +92,69 @@ def test_mostly_vertical_drag_is_ignored():
     assert swipe(tracker(), (240, 100), (140, 600)) is None
 
 
-def test_up_without_down_is_ignored():
-    assert tracker().up(0, 100, 360) is None
-
-
-def test_second_finger_is_ignored():
+def test_nothing_until_the_finger_has_been_off_for_the_gap():
     t = tracker()
-    t.down(0, 400, 360)
-    t.down(1, 400, 360)
-    assert t.up(1, 100, 360) is None
-    assert t.up(0, 100, 360) == NEXT
+    t.down(400, 360, 0.0)
+    t.up(100, 360, 0.1)
+    assert t.poll(0.1 + GAP / 2) is None
+    assert t.poll(0.1 + AFTER_GAP) == NEXT
 
 
-def test_reset_forgets_the_finger_down():
+def test_nothing_while_the_finger_is_still_down():
     t = tracker()
-    t.down(0, 400, 360)
-    t.reset()
-    assert t.up(0, 100, 360) is None
+    t.down(400, 360, 0.0)
+    t.move(100, 360, 0.1)
+    assert t.poll(5.0) is None
 
 
-def test_each_swipe_needs_its_own_down():
+def test_broken_drag_is_one_swipe():
+    # What the OSOYOO resistive screen reports for one drag to the left.
+    t = tracker()
+    for i, x in enumerate([400, 350, 300, 250, 200]):
+        at = i * 0.1
+        t.down(x, 360, at)
+        t.up(x, 360, at + 0.05)
+        assert t.poll(at + 0.05) is None
+    assert t.poll(0.45 + AFTER_GAP) == NEXT
+
+
+def test_moves_update_the_end_of_the_stroke():
+    t = tracker()
+    t.down(400, 360, 0.0)
+    t.move(250, 360, 0.05)
+    t.move(100, 360, 0.1)
+    t.up(100, 360, 0.15)
+    assert t.poll(0.15 + AFTER_GAP) == NEXT
+
+
+def test_presses_further_apart_than_the_gap_are_separate_taps():
+    t = tracker()
+    t.down(400, 360, 0.0)
+    t.up(400, 360, 0.05)
+    assert t.poll(0.05 + AFTER_GAP) is None
+    t.down(100, 360, 1.0)
+    t.up(100, 360, 1.05)
+    assert t.poll(1.05 + AFTER_GAP) is None
+
+
+def test_each_stroke_is_reported_once():
     t = tracker()
     assert swipe(t, (400, 360), (100, 360)) == NEXT
-    assert t.up(0, 50, 360) is None
+    assert t.poll(10.0) is None
+
+
+def test_up_without_down_is_ignored():
+    t = tracker()
+    t.up(100, 360, 0.0)
+    assert t.poll(1.0) is None
+
+
+def test_reset_forgets_the_stroke():
+    t = tracker()
+    t.down(400, 360, 0.0)
+    t.up(100, 360, 0.1)
+    t.reset()
+    assert t.poll(1.0) is None
 
 
 # Frames are ordered by the number in their name, not alphabetically.
