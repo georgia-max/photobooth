@@ -13,6 +13,8 @@ from picamera2 import Picamera2
 import numpy as np
 import pygame
 
+import anime
+
 
 BUTTON_GPIO = 16
 
@@ -57,6 +59,10 @@ PRINT_OPTIONS = [
 ]
 PRINT_SCALE = 96
 
+# Long side (px) photos are shrunk to before anime conversion. Set from
+# tools/bench_anime.py on the Pi: bigger looks better but needs more memory.
+ANIME_MAX_SIDE = 384
+
 
 picam2 = Picamera2()
 camera_config = picam2.create_still_configuration(
@@ -88,6 +94,11 @@ current_frame_index = 0
 live_photos = [None, None, None, None]
 current_slot = 0
 
+styler = anime.AnimeStyler(max_side=ANIME_MAX_SIDE)
+anime_on = False
+# id(original) -> (original, styled). Holding the original keeps its id unique.
+_anime_cache = {}
+
 mode = "creation"
 
 browse_strips = []
@@ -112,6 +123,15 @@ _live_preview_photos = None
 _live_preview_frame = None
 _live_preview_slot_box = None
 _live_preview_last_ts = 0.0
+
+
+def displayed_photos():
+    if not anime_on:
+        return live_photos
+    return [
+        _anime_cache[id(p)][1] if p is not None and id(p) in _anime_cache else p
+        for p in live_photos
+    ]
 
 
 def _clear_photo_cache():
@@ -328,7 +348,7 @@ def compose_portrait_display():
             strip = None
 
     if strip is None:
-        strip = compose_single_strip(live_photos)
+        strip = compose_single_strip(displayed_photos())
 
     paste_strip_into_area(canvas, strip, full_area)
     return canvas
@@ -348,6 +368,7 @@ def _live_preview_cache_key():
         current_slot,
         current_frame_index,
         tuple(id(p) if p is not None else None for p in live_photos),
+        anime_on,
         _mtime(frames[current_frame_index]) if frames else None,
         _mtime(frames[current_frame_index].with_suffix(".json")) if frames else None,
     )
@@ -370,7 +391,7 @@ def _ensure_live_preview_base():
         _invalidate_live_preview()
         return False
 
-    photos_strip = compose_single_strip(live_photos, include_frame=False)
+    photos_strip = compose_single_strip(displayed_photos(), include_frame=False)
     px, py, sw, sh = portrait_strip_layout()
     photos_scaled = photos_strip.convert("RGB").resize((sw, sh), Image.BILINEAR)
 
@@ -570,7 +591,7 @@ def save_finished_strip():
     timestamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     jpg_archive_path = ARCHIVE_DIR / f"strip_{timestamp}.jpg"
 
-    strip = compose_single_strip(live_photos)
+    strip = compose_single_strip(displayed_photos())
     strip.convert("RGB").save(jpg_archive_path, quality=95)
 
     print("")
@@ -582,8 +603,10 @@ def save_finished_strip():
 
 
 def clear_live_strip():
-    global live_photos, current_slot
+    global live_photos, current_slot, anime_on
 
+    anime_on = False
+    _anime_cache.clear()
     capacity = current_capacity()
     live_photos = [None] * capacity
     current_slot = 0
@@ -600,6 +623,60 @@ def save_and_advance():
     save_finished_strip()
     start_fresh_strip()
     flash_message("STRIP SAVED", seconds=0.8)
+
+
+def _stylize_into_cache(photo, banner):
+    if id(photo) in _anime_cache:
+        return
+    print(banner)
+    update_lcd(overlay_text=banner)
+    _anime_cache[id(photo)] = (photo, styler.stylize(photo))
+
+
+def _drop_queued_presses():
+    # Presses made while converting would fire stale actions afterwards.
+    keep_shutdown = False
+    while not action_queue.empty():
+        action, ts = action_queue.get_nowait()
+        if action == "shutdown":
+            keep_shutdown = True
+    if keep_shutdown:
+        action_queue.put(("shutdown", time.monotonic()))
+
+
+def _anime_unavailable(err):
+    global anime_on
+
+    anime_on = False
+    print(f"Anime unavailable: {err}")
+    flash_message("ANIME UNAVAILABLE", seconds=1.0)
+
+
+def toggle_anime():
+    global anime_on
+
+    if anime_on:
+        anime_on = False
+        _invalidate_live_preview()
+        save_preview()
+        flash_message("ANIME OFF", seconds=0.6)
+        return
+
+    taken = [p for p in live_photos if p is not None]
+    try:
+        for i, photo in enumerate(taken, start=1):
+            _stylize_into_cache(photo, f"ANIME {i}/{len(taken)}...")
+    except anime.AnimeUnavailable as e:
+        _anime_unavailable(e)
+        save_preview()
+        return
+    finally:
+        _drop_queued_presses()
+
+    anime_on = True
+    _invalidate_live_preview()
+    save_preview()
+    flash_message("ANIME ON", seconds=0.6)
 
 
 def take_next_photo():
@@ -620,6 +697,14 @@ def take_next_photo():
     if img.width > CAPTURE_W or img.height > CAPTURE_H:
         img.thumbnail((CAPTURE_W, CAPTURE_H), Image.BILINEAR)
     live_photos[current_slot] = img
+
+    if anime_on:
+        try:
+            _stylize_into_cache(img, "ANIME...")
+        except anime.AnimeUnavailable as e:
+            _anime_unavailable(e)
+        finally:
+            _drop_queued_presses()
 
     current_slot += 1
 
@@ -946,6 +1031,8 @@ def handle_short_presses(count):
         next_frame_same_capacity()
     elif count == 3:
         toggle_strip_capacity()
+    elif count == 4:
+        toggle_anime()
     else:
         print(f"Creation mode: ignoring {count} short presses")
 
