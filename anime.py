@@ -21,7 +21,32 @@ class AnimeUnavailable(Exception):
 
 
 def _load_default_generator():
-    raise NotImplementedError
+    """Load the AnimeGANv2 ONNX model as a callable on NCHW float32 arrays."""
+    path = MODEL_PATH
+    if not path.exists():
+        raise AnimeUnavailable(f"anime model not found: {path}")
+
+    try:
+        import onnxruntime as ort
+    except ImportError as e:
+        raise AnimeUnavailable("onnxruntime is not installed") from e
+
+    try:
+        options = ort.SessionOptions()
+        # Keep memory low on a 512MB Pi Zero 2 W.
+        options.enable_cpu_mem_arena = False
+        options.intra_op_num_threads = 4
+        session = ort.InferenceSession(
+            str(path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+        input_name = session.get_inputs()[0].name
+    except Exception as e:
+        raise AnimeUnavailable(f"could not load anime model {path}: {e}") from e
+
+    def generator(x):
+        return session.run(None, {input_name: x})[0]
+
+    return generator
 
 
 class AnimeStyler:

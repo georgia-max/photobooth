@@ -1,4 +1,8 @@
+import importlib
+import sys
+
 import numpy as np
+import pytest
 from PIL import Image
 
 import anime
@@ -52,3 +56,33 @@ def test_non_rgb_input():
     for mode in ["RGBA", "L"]:
         out = anime.AnimeStyler(invert).stylize(Image.new(mode, (50, 30)))
         assert out.mode == "RGB" and out.size == (50, 30)
+
+
+def test_missing_model_raises(monkeypatch, tmp_path):
+    monkeypatch.setattr(anime, "MODEL_PATH", tmp_path / "nope.onnx")
+    with pytest.raises(anime.AnimeUnavailable):
+        anime.AnimeStyler().stylize(Image.new("RGB", (8, 8)))
+
+
+def test_missing_onnxruntime_raises(monkeypatch, tmp_path):
+    model = tmp_path / "m.onnx"
+    model.write_bytes(b"x")
+    monkeypatch.setattr(anime, "MODEL_PATH", model)
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    with pytest.raises(anime.AnimeUnavailable):
+        anime.AnimeStyler().stylize(Image.new("RGB", (8, 8)))
+
+
+def test_corrupt_model_raises(monkeypatch, tmp_path):
+    pytest.importorskip("onnxruntime")
+    model = tmp_path / "m.onnx"
+    model.write_bytes(b"not a model")
+    monkeypatch.setattr(anime, "MODEL_PATH", model)
+    with pytest.raises(anime.AnimeUnavailable):
+        anime.AnimeStyler().stylize(Image.new("RGB", (8, 8)))
+
+
+def test_import_does_not_load_onnxruntime():
+    sys.modules.pop("onnxruntime", None)
+    importlib.reload(anime)
+    assert "onnxruntime" not in sys.modules
