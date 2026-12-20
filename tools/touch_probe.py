@@ -8,7 +8,8 @@ It runs for 60 s (Ctrl+C to stop early) and prints every touch. Then:
 1. Tap the corner that is top-left when you look at the booth upright
    (portrait). The "portrait" numbers should be near (0, 0).
 2. Swipe left, then right. You should see SWIPE NEXT, then SWIPE PREVIOUS.
-A white dot is drawn where the screen thinks you touched.
+A white dot is drawn where each press starts and ends, and grey dots along
+the drag.
 """
 
 import sys
@@ -64,12 +65,22 @@ def main():
 
     swipes = SwipeTracker(PORTRAIT_UI_W, PORTRAIT_UI_H)
     finger_events = 0
+    moves = 0
+    down_at = None
     mouse_events = 0
     end = time.monotonic() + RUN_SECONDS
 
     try:
         while time.monotonic() < end:
             for event in pygame.event.get():
+                if event.type == pygame.FINGERMOTION:
+                    moves += 1
+                    pygame.draw.circle(
+                        lcd, (120, 120, 120),
+                        (int(event.x * screen_w), int(event.y * screen_h)), 3,
+                    )
+                    pygame.display.flip()
+                    continue
                 if event.type in (pygame.FINGERDOWN, pygame.FINGERUP):
                     finger_events += 1
                     u, v, finger = event.x, event.y, event.finger_id
@@ -98,9 +109,17 @@ def main():
                 pygame.display.flip()
 
                 if kind == "down":
+                    moves = 0
+                    down_at = (px, py)
                     swipes.down(finger, px, py)
                 else:
                     direction = swipes.up(finger, px, py)
+                    if down_at is not None:
+                        dx, dy = px - down_at[0], py - down_at[1]
+                        print(
+                            f"  moved {dx:+.0f} px sideways, {dy:+.0f} px up/down, "
+                            f"{moves} motion events (swipe needs {swipes.min_dx:.0f} sideways)"
+                        )
                     if direction is not None:
                         print("SWIPE NEXT" if direction == NEXT else "SWIPE PREVIOUS")
             time.sleep(0.01)
