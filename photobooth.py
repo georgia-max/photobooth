@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from datetime import datetime
 from queue import Queue
@@ -59,10 +60,6 @@ PRINT_OPTIONS = [
 ]
 PRINT_SCALE = 96
 
-# Long side (px) photos are shrunk to before anime conversion. Set from
-# tools/bench_anime.py on the Pi: bigger looks better but needs more memory.
-ANIME_MAX_SIDE = 256
-
 
 picam2 = Picamera2()
 camera_config = picam2.create_still_configuration(
@@ -94,7 +91,7 @@ current_frame_index = 0
 live_photos = [None, None, None, None]
 current_slot = 0
 
-styler = anime.AnimeStyler(max_side=ANIME_MAX_SIDE)
+styler = anime.AnimeStyler()
 anime_on = False
 # id(original) -> (original, styled). Holding the original keeps its id unique.
 _anime_cache = {}
@@ -625,22 +622,35 @@ def save_and_advance():
     flash_message("STRIP SAVED", seconds=0.8)
 
 
-def _stylize_into_cache(photo, banner):
-    if id(photo) in _anime_cache:
+def _stylize_all(photos):
+    """Convert photos not yet in the cache, all at once over the network.
+
+    Shows ANIME n/total... as each one finishes. Photos that succeed stay
+    cached, so a retry only re-sends the ones that failed. Raises
+    AnimeUnavailable if any photo failed.
+    """
+    todo = [p for p in photos if id(p) not in _anime_cache]
+    if not todo:
         return
-    print(banner)
-    update_lcd(overlay_text=banner)
-    _free_memory_for_conversion()
-    _anime_cache[id(photo)] = (photo, styler.stylize(photo))
 
+    def show_progress(done):
+        banner = f"ANIME {done}/{len(todo)}..."
+        print(banner)
+        update_lcd(overlay_text=banner)
 
-def _free_memory_for_conversion():
-    # A conversion needs ~2.5KB per working pixel on a 512MB Pi. These caches
-    # are rebuilt on demand, so drop them first.
-    _clear_photo_cache()
-    for index in list(_frame_img_cache):
-        if index != current_frame_index:
-            del _frame_img_cache[index]
+    show_progress(0)
+    errors = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(styler.stylize, p): p for p in todo}
+        for done, future in enumerate(as_completed(futures), start=1):
+            photo = futures[future]
+            try:
+                _anime_cache[id(photo)] = (photo, future.result())
+            except anime.AnimeUnavailable as e:
+                errors.append(e)
+            show_progress(done)
+    if errors:
+        raise errors[0]
 
 
 def _drop_queued_presses():
@@ -674,8 +684,7 @@ def toggle_anime():
 
     taken = [p for p in live_photos if p is not None]
     try:
-        for i, photo in enumerate(taken, start=1):
-            _stylize_into_cache(photo, f"ANIME {i}/{len(taken)}...")
+        _stylize_all(taken)
     except anime.AnimeUnavailable as e:
         _anime_unavailable(e)
         save_preview()
@@ -713,7 +722,7 @@ def take_next_photo():
     converted = anime_on
     if converted:
         try:
-            _stylize_into_cache(img, "ANIME...")
+            _stylize_all([img])
         except anime.AnimeUnavailable as e:
             _anime_unavailable(e)
 
