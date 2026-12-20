@@ -35,6 +35,8 @@ def _load_default_generator():
         options = ort.SessionOptions()
         # Keep memory low on a 512MB Pi Zero 2 W.
         options.enable_cpu_mem_arena = False
+        # Memory patterns grow peak memory by ~40% on the second run.
+        options.enable_mem_pattern = False
         options.intra_op_num_threads = 4
         session = ort.InferenceSession(
             str(path), sess_options=options, providers=["CPUExecutionProvider"]

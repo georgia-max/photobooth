@@ -86,3 +86,28 @@ def test_import_does_not_load_onnxruntime():
     sys.modules.pop("onnxruntime", None)
     importlib.reload(anime)
     assert "onnxruntime" not in sys.modules
+
+
+def test_repeat_conversions_do_not_grow_memory():
+    # The booth converts many photos in one process, so the second and later
+    # conversions must not use more memory than the first.
+    pytest.importorskip("onnxruntime")
+    model = __import__("pathlib").Path(__file__).resolve().parent.parent / "models" / "face_paint_512_v2.onnx"
+    if not model.exists():
+        pytest.skip("export the model first: tools/export_onnx.py")
+    import subprocess
+    script = (
+        "import resource, sys; import anime; from pathlib import Path;"
+        "from PIL import Image;"
+        f"anime.MODEL_PATH = Path({str(model)!r});"
+        "s = anime.AnimeStyler(max_side=384); img = Image.new('RGB', (384, 256));"
+        "mb = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss;"
+        "s.stylize(img); first = mb(); s.stylize(img); s.stylize(img);"
+        "print(first, mb())"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True,
+        cwd=model.parent.parent,
+    ).stdout.split()
+    first, after = int(out[0]), int(out[1])
+    assert after - first < 0.1 * first
