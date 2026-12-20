@@ -1,0 +1,66 @@
+"""Turn photos into anime style with AnimeGANv2.
+
+The rest of the booth only needs `AnimeStyler.stylize(img) -> img` and
+`AnimeUnavailable`. Model loading, resizing, padding and array conversion stay
+in here.
+"""
+
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+MODEL_PATH = Path.home() / "photobooth" / "models" / "face_paint_512_v2.onnx"
+
+# The generator downsamples twice by 2, so inputs are padded to a multiple of 4.
+_PAD_MULTIPLE = 4
+
+
+class AnimeUnavailable(Exception):
+    """The anime model can't run here (runtime or model file missing/broken)."""
+
+
+def _load_default_generator():
+    raise NotImplementedError
+
+
+class AnimeStyler:
+    def __init__(self, generator=None, max_side=384):
+        self._generator = generator
+        self.max_side = max_side
+
+    def stylize(self, img):
+        """Return an anime-style RGB copy of `img`, the same size as `img`.
+
+        Blocks for several seconds on a Pi. The first call also loads the
+        model. Raises AnimeUnavailable if the model can't be loaded.
+        """
+        if self._generator is None:
+            self._generator = _load_default_generator()
+
+        img = img.convert("RGB")
+        orig_size = img.size
+
+        work = img
+        long_side = max(img.size)
+        if long_side > self.max_side:
+            scale = self.max_side / long_side
+            work = img.resize(
+                (max(1, round(img.width * scale)), max(1, round(img.height * scale))),
+                Image.LANCZOS,
+            )
+
+        arr = np.asarray(work, dtype=np.float32)
+        h, w = arr.shape[:2]
+        pad_h = -h % _PAD_MULTIPLE
+        pad_w = -w % _PAD_MULTIPLE
+        arr = np.pad(arr, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+
+        x = (arr / 127.5 - 1.0).transpose(2, 0, 1)[np.newaxis].astype(np.float32)
+        y = np.asarray(self._generator(x), dtype=np.float32)[0, :, :h, :w]
+
+        out = ((y * 0.5 + 0.5).clip(0, 1) * 255).round().astype(np.uint8)
+        result = Image.fromarray(out.transpose(1, 2, 0), "RGB")
+        if result.size != orig_size:
+            result = result.resize(orig_size, Image.LANCZOS)
+        return result
