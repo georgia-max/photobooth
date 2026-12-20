@@ -1,0 +1,20 @@
+# Starts the booth at boot and restarts it if it crashes.
+# Install (README "Start at boot") replaces __USER__ with your Pi user name.
+
+[Unit]
+Description=Photobooth
+
+[Service]
+Type=simple
+# As the Pi user, not root: the booth keeps its files and the OpenAI key
+# (~/.photobooth.env) in that user's home.
+User=__USER__
+WorkingDirectory=/home/__USER__/photobooth
+ExecStart=/usr/bin/python3 -u /home/__USER__/photobooth/photobooth.py
+# Screen (video, render), touch (input), camera (video) and button (gpio).
+SupplementaryGroups=video render input gpio
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
