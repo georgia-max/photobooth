@@ -12,12 +12,37 @@ from PIL import Image
 
 MODEL_PATH = Path.home() / "photobooth" / "models" / "face_paint_512_v2.onnx"
 
-# The generator downsamples twice by 2, so inputs are padded to a multiple of 4.
+# The generator downsamples twice by 2, so inputs are padded to a multiple of 4,
+# and its reflect padding needs each side to be at least 8 px.
 _PAD_MULTIPLE = 4
+_MIN_SIDE = 8
+
+# Peak extra memory one conversion needs, per working pixel, measured with
+# tools/bench_anime.py (~2.5KB/pixel), plus headroom for the rest of the booth.
+# A conversion that doesn't fit is refused instead of letting the kernel kill
+# the booth.
+_BYTES_PER_PIXEL = 2600
+_MEMORY_MARGIN_BYTES = 50 * 1024 * 1024
 
 
 class AnimeUnavailable(Exception):
     """The anime model can't run here (runtime or model file missing/broken)."""
+
+
+def _available_memory_bytes():
+    """MemAvailable from /proc/meminfo, or None where that doesn't exist."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _padded(n):
+    return max(_MIN_SIDE, -(-n // _PAD_MULTIPLE) * _PAD_MULTIPLE)
 
 
 def _load_default_generator():
@@ -79,12 +104,24 @@ class AnimeStyler:
 
         arr = np.asarray(work, dtype=np.float32)
         h, w = arr.shape[:2]
-        pad_h = -h % _PAD_MULTIPLE
-        pad_w = -w % _PAD_MULTIPLE
-        arr = np.pad(arr, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+        ph, pw = _padded(h), _padded(w)
+        arr = np.pad(arr, ((0, ph - h), (0, pw - w), (0, 0)), mode="edge")
+
+        needed = ph * pw * _BYTES_PER_PIXEL + _MEMORY_MARGIN_BYTES
+        available = _available_memory_bytes()
+        if available is not None and available < needed:
+            raise AnimeUnavailable(
+                f"not enough memory: need ~{needed >> 20}MB, have {available >> 20}MB"
+            )
 
         x = (arr / 127.5 - 1.0).transpose(2, 0, 1)[np.newaxis].astype(np.float32)
-        y = np.asarray(self._generator(x), dtype=np.float32)[0, :, :h, :w]
+        try:
+            y = np.asarray(self._generator(x), dtype=np.float32)
+        except Exception as e:
+            raise AnimeUnavailable(f"anime model failed: {e}") from e
+        if y.shape != x.shape:
+            raise AnimeUnavailable(f"anime model returned {y.shape}, expected {x.shape}")
+        y = y[0, :, :h, :w]
 
         out = ((y * 0.5 + 0.5).clip(0, 1) * 255).round().astype(np.uint8)
         result = Image.fromarray(out.transpose(1, 2, 0), "RGB")

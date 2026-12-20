@@ -111,3 +111,45 @@ def test_repeat_conversions_do_not_grow_memory():
     ).stdout.split()
     first, after = int(out[0]), int(out[1])
     assert after - first < 0.1 * first
+
+
+def _real_model_or_skip():
+    pytest.importorskip("onnxruntime")
+    model = __import__("pathlib").Path(__file__).resolve().parent.parent / "models" / "face_paint_512_v2.onnx"
+    if not model.exists():
+        pytest.skip("export the model first: tools/export_onnx.py")
+    return model
+
+
+def test_generator_error_raises_unavailable():
+    def broken(x):
+        raise RuntimeError("Got invalid dimensions for input")
+    with pytest.raises(anime.AnimeUnavailable):
+        anime.AnimeStyler(broken).stylize(Image.new("RGB", (64, 48)))
+
+
+def test_wrong_output_shape_raises_unavailable():
+    with pytest.raises(anime.AnimeUnavailable):
+        anime.AnimeStyler(lambda x: x[:, :, :8, :8]).stylize(Image.new("RGB", (64, 48)))
+
+
+def test_real_model_keeps_tiny_and_thin_sizes(monkeypatch):
+    monkeypatch.setattr(anime, "MODEL_PATH", _real_model_or_skip())
+    styler = anime.AnimeStyler()
+    for size in [(1, 1), (2000, 3), (3, 2000), (1281, 721)]:
+        assert styler.stylize(Image.new("RGB", size, (90, 120, 150))).size == size
+
+
+def test_refuses_when_memory_is_too_low(monkeypatch):
+    monkeypatch.setattr(anime, "_available_memory_bytes", lambda: 10 * 1024 * 1024)
+    rec = Recorder()
+    with pytest.raises(anime.AnimeUnavailable):
+        anime.AnimeStyler(rec).stylize(Image.new("RGB", (1280, 720)))
+    assert rec.shapes == []
+
+
+def test_runs_when_memory_is_unknown(monkeypatch):
+    monkeypatch.setattr(anime, "_available_memory_bytes", lambda: None)
+    rec = Recorder()
+    anime.AnimeStyler(rec).stylize(Image.new("RGB", (1280, 720)))
+    assert len(rec.shapes) == 1
