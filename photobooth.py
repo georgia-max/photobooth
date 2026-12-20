@@ -81,6 +81,12 @@ if USE_LCD:
         lcd = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         pygame.mouse.set_visible(False)
         print(f"LCD initialized: {lcd.get_size()}")
+        try:
+            from pygame._sdl2 import touch as _sdl_touch
+
+            print(f"Touch devices: {_sdl_touch.get_num_devices()}")
+        except Exception as e:
+            print(f"Could not count touch devices: {e}")
     except Exception as e:
         lcd = None
         print(f"LCD not available: {e}")
@@ -1110,10 +1116,14 @@ def handle_touch_events():
         point = _touch_down_from_event(event)
         if point is None or mode != "creation":
             continue
-        x, _y = touch.lcd_to_portrait(
+        x, y = touch.lcd_to_portrait(
             *point, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
         )
         direction = touch.tap_direction(x, PORTRAIT_UI_W, _strip_width_on_screen())
+        target = {touch.PREVIOUS: "< button", touch.NEXT: "> button"}.get(
+            direction, "strip (nothing)"
+        )
+        print(f"Tap at ({x:.0f}, {y:.0f}) -> {target}")
         if direction is not None:
             change_frame(direction)
             return True
