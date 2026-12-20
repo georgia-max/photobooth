@@ -141,6 +141,31 @@ python3 -m venv .venv
 
 One real call to OpenAI (~$0.04): `RUN_LIVE_OPENAI=1 .venv/bin/pytest -k live`
 
+## Start at boot
+
+`systemd/photobooth.service` starts the booth when the Pi powers on and
+restarts it if it crashes. It runs as your user, from `~/photobooth`. Install
+it once on the Pi:
+
+```
+cd ~/photobooth && git pull
+sed "s/__USER__/$USER/g" systemd/photobooth.service | sudo tee /etc/systemd/system/photobooth.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now photobooth.service
+```
+
+Check it: `journalctl -u photobooth.service -f` should show
+`LCD initialized: (720, 480)` and `Touch devices: 1`, and the booth should
+be on the screen. Then `sudo reboot` and check it comes back by itself.
+
+While the service runs it owns the screen, so stop it before running
+`python3 photobooth.py` or `tools/touch_probe.py` by hand:
+`sudo systemctl stop photobooth.service`.
+
+After `git pull` with new code: `sudo systemctl restart photobooth.service`.
+
+To turn it off for good: `sudo systemctl disable --now photobooth.service`.
+
 ## Useful commands
 
 shutdown Pi safely:
@@ -155,7 +180,7 @@ copy frames and jsons to Pi:
 
 `scp frames/* username@photobooth.local:~/photobooth/frames/`
 
-debug photobooth service (it runs on boot):
+photobooth service logs (see "Start at boot"):
 
 `journalctl -u photobooth.service -f`
 
