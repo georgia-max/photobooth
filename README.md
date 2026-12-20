@@ -13,6 +13,26 @@ Code for Overtinker's portable photobooth.
 | Long press (1s+) | Switch to browse | Switch to create |
 | Super long press (6s+) | Shut down | Shut down |
 
+## Screen setup
+
+The OSOYOO 3.5" screen doesn't accept its native 480×320 over HDMI, so the Pi
+defaults to 1280×720 and the picture gets letterboxed and stretched. Set HDMI
+to 720×480 instead: it is 3:2 like the panel and exactly the size of the
+rotated UI, so it fills the screen with nothing resized on the Pi.
+
+1. Back up the boot file:
+
+   `sudo cp /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.bak`
+
+2. Add the mode to the end of its single line:
+
+   `sudo sed -i '1 s/$/ video=HDMI-A-1:720x480@60/' /boot/firmware/cmdline.txt`
+
+3. `sudo reboot`. The booth log should show `LCD initialized: (720, 480)`.
+
+To undo: `sudo cp /boot/firmware/cmdline.txt.bak /boot/firmware/cmdline.txt && sudo reboot`.
+To list the modes the screen accepts: `cat /sys/class/drm/card?-HDMI-A-1/modes`.
+
 ## Anime style setup
 
 Four short presses send the photos in the current strip to OpenAI's image-edit
