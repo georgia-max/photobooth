@@ -7,11 +7,81 @@ Code for Overtinker's portable photobooth.
 | Presses | Create Mode | Browse Mode |
 | --- | --- | --- |
 | 1 short | Take a photo (or save the strip + start a new one if it's full) | Next older strip |
-| 2 short | Next frame design | Next newer strip |
-| 3 short | Switch between 3-photo and 4-photo | Print two copies side by side |
+| 2 short | Next frame | Next newer strip |
+| 3 short | Previous frame | Print two copies side by side |
 | 4 short | Anime style on/off for this strip via OpenAI (originals kept) | — |
 | Long press (1s+) | Switch to browse | Switch to create |
 | Super long press (6s+) | Shut down | Shut down |
+
+## Touch: changing frames
+
+In create mode the screen shows a ‹ button left of the strip and a › button
+right of it. Tap › for the next frame and ‹ for the previous one. Anywhere in
+the black column beside the strip counts, not only the drawn button. It goes
+through every frame in number order (frame1, frame2, … frame10) and wraps
+around; 3- and 4-photo frames are mixed, and moving to a 3-photo frame drops
+a 4th photo already taken. A "3 / 10" banner shows which frame is on. Taps on
+the strip do nothing, and taps during the countdown, an anime conversion or a
+banner are ignored. Browse mode doesn't use touch.
+
+Why buttons and not swiping: on this resistive screen the booth only gets where a press
+starts but no positions while the finger moves, so a swipe can't be seen.
+
+## Touch setup
+
+The screen's touch is resistive (an XPT2046 chip, which Linux calls
+ADS7846). It talks to the Pi over SPI on the GPIO pins, not over USB or HDMI,
+and needs a firm press.
+
+1. Power off the Pi and the screen.
+2. The screen isn't stacked on the Pi, so connect 6 jumper wires from the
+   screen's socket to the **same pin numbers** on the Pi. Match the screen
+   end by the labels printed next to its socket:
+
+   | Screen pin | Label | Pi pin | Pi name |
+   | --- | --- | --- | --- |
+   | 19 | TP_SI | 19 | GPIO 10 (MOSI) |
+   | 20 | GND | 20 | GND |
+   | 21 | TP_SO | 21 | GPIO 9 (MISO) |
+   | 22 | TP_IRQ | 22 | GPIO 25 |
+   | 23 | TP_SCK | 23 | GPIO 11 (SCLK) |
+   | 26 | TP_CS | 26 | GPIO 7 (CE1) |
+
+   Don't connect the screen's 5V pins (2 and 4): the screen has its own
+   power. The button on GPIO 16 (pin 36) doesn't use any of these pins.
+
+3. Turn on the touch driver. Check that the last `[...]` section in
+   `/boot/firmware/config.txt` is `[all]` (add `[all]` if not), then:
+
+   ```
+   sudo cp /boot/firmware/config.txt /boot/firmware/config.txt.bak-touch
+   echo 'dtoverlay=ads7846,cs=1,penirq=25,penirq_pull=2,speed=50000,keep_vref_on=0,swapxy=1,pmax=4095,xohms=150,xmin=200,xmax=3900,ymin=200,ymax=3900' | sudo tee -a /boot/firmware/config.txt
+   sudo reboot
+   ```
+
+   This line is from OSOYOO's `hdmi480320` script, with two changes:
+   `swapxy=1` (as in OSOYOO's newer guide; without it left/right on the
+   screen is read as up/down) and `pmax` raised from 255 so lighter presses
+   count. Don't run that script
+   itself: it rewrites `config.txt`, turns off KMS and undoes the 720×480
+   setting. Skip OSOYOO's X11 / `xinput_calibrator` steps too: the booth
+   doesn't run a desktop.
+
+4. Leave the screen's rotation at 0°. The booth draws the UI turned -90°
+   itself and turns touches back the same way in code.
+5. Check it works (stop the booth first if it's running):
+
+   ```
+   cd ~/photobooth && python3 tools/touch_probe.py
+   ```
+
+   A white dot should land under your finger. With the booth upright, tap
+   the top-left corner: it should print `portrait` near `(0, 0)`. Tap the
+   left and right edges: they should print `< PREVIOUS button` and
+   `> NEXT button`.
+
+If nothing happens, `grep -i ads7846 /proc/interrupts` after a few presses:
+a count of 0 means the press signal isn't reaching the Pi (check the wires).
 
 ## Screen setup
 
@@ -79,7 +149,7 @@ shutdown Pi safely:
 
 copy photobooth.py to Pi:
 
-`scp photobooth.py username@photobooth.local:~/photobooth/`
+`scp photobooth.py touch.py username@photobooth.local:~/photobooth/`
 
 copy frames and jsons to Pi:
 

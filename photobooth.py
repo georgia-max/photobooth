@@ -15,6 +15,7 @@ import numpy as np
 import pygame
 
 import anime
+import touch
 
 
 BUTTON_GPIO = 16
@@ -80,12 +81,18 @@ if USE_LCD:
         lcd = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         pygame.mouse.set_visible(False)
         print(f"LCD initialized: {lcd.get_size()}")
+        try:
+            from pygame._sdl2 import touch as _sdl_touch
+
+            print(f"Touch devices: {_sdl_touch.get_num_devices()}")
+        except Exception as e:
+            print(f"Could not count touch devices: {e}")
     except Exception as e:
         lcd = None
         print(f"LCD not available: {e}")
 
 
-frames = sorted(FRAME_DIR.glob("*.png"))
+frames = sorted(FRAME_DIR.glob("*.png"), key=touch.frame_sort_key)
 current_frame_index = 0
 
 live_photos = [None, None, None, None]
@@ -244,10 +251,6 @@ def current_capacity():
 
 def strip_is_full():
     return current_slot >= current_capacity() and current_capacity() > 0
-
-
-def indices_for_capacity(capacity):
-    return [i for i in range(len(frames)) if frame_slot_count(i) == capacity]
 
 
 def resize_live_photos(new_capacity):
@@ -523,6 +526,29 @@ def _draw_centered_banner(img, text):
         y += h + line_gap
 
 
+_frame_button_cache = None
+
+
+def _strip_width_on_screen():
+    return portrait_strip_layout()[2]
+
+
+def _draw_frame_buttons(img):
+    """Draw the ‹ › frame buttons in the black columns beside the strip."""
+    global _frame_button_cache
+
+    if _frame_button_cache is None:
+        boxes = touch.button_boxes(
+            PORTRAIT_UI_W, PORTRAIT_UI_H, _strip_width_on_screen()
+        )
+        _frame_button_cache = [
+            (touch.button_image(direction, w, h), (x, y))
+            for direction, (x, y, w, h) in boxes.items()
+        ]
+    for button, position in _frame_button_cache:
+        img.paste(button, position, button)
+
+
 def update_lcd(img=None, overlay_text=None, fast=False):
     if lcd is None:
         return
@@ -535,8 +561,11 @@ def update_lcd(img=None, overlay_text=None, fast=False):
         if img is None:
             img = compose_portrait_display()
 
-        if overlay_text is not None:
+        if mode == "creation" or overlay_text is not None:
             img = img.copy()
+        if mode == "creation":
+            _draw_frame_buttons(img)
+        if overlay_text is not None:
             _draw_centered_banner(img, overlay_text)
 
         img = img.rotate(PORTRAIT_TO_LCD_ROTATION, expand=True)
@@ -816,61 +845,36 @@ def browse_step(step):
     save_preview()
 
 
-def next_frame_same_capacity():
+def change_frame(direction):
+    """Go to the next (touch.NEXT) or previous frame, across all frames.
+
+    Moving to a frame with fewer slots drops the photos that no longer fit.
+    """
     global current_frame_index
 
     if not frames:
         print("No frame PNGs found in ~/photobooth/frames")
         return
 
-    capacity = current_capacity()
-    group = indices_for_capacity(capacity)
-    if not group:
-        print(f"No frames with {capacity} slots.")
-        return
+    old_capacity = current_capacity()
+    current_frame_index = touch.step_frame(current_frame_index, direction, len(frames))
+    new_capacity = current_capacity()
 
-    try:
-        pos = group.index(current_frame_index)
-        current_frame_index = group[(pos + 1) % len(group)]
-    except ValueError:
-        current_frame_index = group[0]
+    if new_capacity != old_capacity:
+        dropped = [p for p in live_photos[new_capacity:] if p is not None]
+        resize_live_photos(new_capacity)
+        if dropped:
+            for photo in dropped:
+                _anime_cache.pop(id(photo), None)
+            _clear_photo_cache()
+            print(f"Removed {len(dropped)} photo(s) to fit {new_capacity}-picture frame.")
 
     print(
         f"Changed frame to: {frames[current_frame_index].name} "
-        f"(slots={current_capacity()})"
+        f"(slots={new_capacity})"
     )
     save_preview()
-
-
-def toggle_strip_capacity():
-    global current_frame_index, current_slot
-
-    if not frames:
-        print("No frame PNGs found in ~/photobooth/frames")
-        return
-
-    capacity = current_capacity()
-    target = 3 if capacity == 4 else 4
-    group = indices_for_capacity(target)
-    if not group:
-        print(f"No {target}-picture frames available yet.")
-        flash_message(f"NO {target}-PIC FRAMES", seconds=1.0)
-        return
-
-    if capacity == 4 and target == 3 and current_slot >= 4:
-        current_slot = 3
-        live_photos[3] = None
-        _clear_photo_cache()
-        print("Removed 4th photo to fit 3-picture frame.")
-
-    current_frame_index = group[0]
-    resize_live_photos(target)
-
-    print(
-        f"Switched to {target}-picture frames: {frames[current_frame_index].name}"
-    )
-    save_preview()
-    flash_message(f"{target}-PIC", seconds=0.6)
+    flash_message(f"{current_frame_index + 1} / {len(frames)}", seconds=0.6)
 
 
 def load_strip_image(path):
@@ -1053,9 +1057,9 @@ def handle_short_presses(count):
         else:
             take_next_photo()
     elif count == 2:
-        next_frame_same_capacity()
+        change_frame(touch.NEXT)
     elif count == 3:
-        toggle_strip_capacity()
+        change_frame(touch.PREVIOUS)
     elif count == 4:
         toggle_anime()
     else:
@@ -1088,6 +1092,50 @@ def on_release():
 button.when_pressed = on_press
 button.when_released = on_release
 
+
+def _touch_down_from_event(event):
+    """(u, v) for a finger or mouse press, u and v 0..1 across the screen."""
+    if event.type == pygame.FINGERDOWN:
+        return event.x, event.y
+    if event.type == pygame.MOUSEBUTTONDOWN:
+        if getattr(event, "touch", False):
+            return None  # SDL's mouse copy of a finger event
+        screen_w, screen_h = lcd.get_size()
+        return event.pos[0] / screen_w, event.pos[1] / screen_h
+    return None
+
+
+def handle_touch_events():
+    """Change frame on a tap of the ‹ › buttons in create mode.
+
+    Acts on the press, not the release: the resistive screen often reports
+    one tap as several short presses, and the presses after the first are
+    dropped with the banner that follows. Returns True if it changed frame.
+    """
+    for event in pygame.event.get():
+        point = _touch_down_from_event(event)
+        if point is None or mode != "creation":
+            continue
+        x, y = touch.lcd_to_portrait(
+            *point, PORTRAIT_TO_LCD_ROTATION, PORTRAIT_UI_W, PORTRAIT_UI_H
+        )
+        direction = touch.tap_direction(x, PORTRAIT_UI_W, _strip_width_on_screen())
+        target = {touch.PREVIOUS: "< button", touch.NEXT: "> button"}.get(
+            direction, "strip (nothing)"
+        )
+        print(f"Tap at ({x:.0f}, {y:.0f}) -> {target}")
+        if direction is not None:
+            change_frame(direction)
+            return True
+    return False
+
+
+def drop_queued_touches():
+    # Taps made while the booth was busy (countdown, anime, a banner)
+    # would change frame afterwards.
+    if lcd is not None:
+        pygame.event.clear()
+
 resize_live_photos(current_capacity())
 
 
@@ -1103,8 +1151,9 @@ short_press_count = 0
 
 try:
     while True:
+        busy = False
         if lcd is not None:
-            pygame.event.pump()
+            busy = handle_touch_events()
 
         while not action_queue.empty():
             action, ts = action_queue.get()
@@ -1117,6 +1166,7 @@ try:
                 pending_short_time = None
                 short_press_count = 0
                 toggle_mode()
+                busy = True
             elif action == "short":
                 short_press_count += 1
                 pending_short_time = ts
@@ -1131,6 +1181,10 @@ try:
             pending_short_time = None
             short_press_count = 0
             handle_short_presses(count)
+            busy = True
+
+        if busy:
+            drop_queued_touches()
 
         update_live_slot_preview()
         time.sleep(0.03)
